@@ -1,5 +1,6 @@
 use platform::alarm::Alarm;
 use platform::chore::Chore;
+use platform::grip::Grip;
 use platform::latch::Latch;
 use platform::context::Context;
 use platform::receipt::Receipt;
@@ -147,13 +148,20 @@ impl Rota {
 		self.turn(next);
 	}
 
-	mut method& wait(word: usize) {
+	mut method& parked(word: usize) {
 		let cur = self.current;
 		let mine = self.chores.try_index(cur).unwrap();
 		mine.standing = Standing::Asleep();
 		mine.word = word;
 		let next = self.pick();
 		self.turn(next);
+	}
+
+	mut method& wait(word: usize) {
+		if word >= LATCH_WORDS {
+			return;
+		}
+		self.parked(word);
 	}
 
 	mut method& wake(word: usize) -> usize {
@@ -254,7 +262,7 @@ impl Rota {
 		self.latches.len - 1
 	}
 
-	mut method& seize(latch: usize) {
+	mut method& seize(latch: usize) -> Grip {
 		while self.latches.try_index(latch).unwrap().held {
 			let mine = self.chores.try_index(self.current).unwrap().priority;
 			let lent = self.chores.try_index(self.current).unwrap().boost;
@@ -265,12 +273,15 @@ impl Rota {
 			if mine > self.chores.try_index(owner).unwrap().boost {
 				self.chores.try_index(owner).unwrap().boost = mine;
 			}
-			self.wait(LATCH_WORDS + latch);
+			self.parked(LATCH_WORDS + latch);
 		}
 		*self.latches.try_index(latch).unwrap() = Latch { held: true, owner: self.current };
+		Grip { latch: latch, mark: Box<array(u8, 1)>::new([0; 1]).leak() }
 	}
 
-	mut method& release(latch: usize) {
+	mut method& release(grip: Grip) {
+		let latch = grip.latch;
+		let gone = Box<array(u8, 1)>::adopt(grip.mark);
 		if !self.latches.try_index(latch).unwrap().held {
 			return;
 		}
@@ -278,7 +289,27 @@ impl Rota {
 			return;
 		}
 		*self.latches.try_index(latch).unwrap() = Latch { held: false, owner: 0 };
-		self.chores.try_index(self.current).unwrap().boost = 0;
+		let keep: usize = 0;
+		for l in 0..self.latches.len {
+			let still = self.latches.try_index(l).unwrap().held
+				&& self.latches.try_index(l).unwrap().owner == self.current;
+			if still {
+				for c in 0..self.chores.len {
+					let pleading = self.chores.try_index(c).unwrap().standing is Asleep
+						&& self.chores.try_index(c).unwrap().word == LATCH_WORDS + l;
+					if pleading {
+						let eff = self.chores.try_index(c).unwrap().priority;
+						if self.chores.try_index(c).unwrap().boost > eff {
+							eff = self.chores.try_index(c).unwrap().boost;
+						}
+						if eff > keep {
+							keep = eff;
+						}
+					}
+				}
+			}
+		}
+		self.chores.try_index(self.current).unwrap().boost = keep;
 		self.wake(LATCH_WORDS + latch);
 	}
 
@@ -315,15 +346,19 @@ impl Rota {
 			task: Option<A>::Some(task),
 			result: Option<R>::None(),
 		}).leak();
+		let capped = priority;
+		if capped > 1048576 {
+			capped = 1048576;
+		}
 		held_up();
-		let tid = self.plot(heap, priority);
+		let tid = self.plot(heap, capped);
 		self.renote();
-		let_go();
 		if begin(&mut self.chores.try_index(tid).unwrap().context, heap) {
 			let_go();
 			self.worked(&mut *parcel);
 			self.finish_current();
 		}
+		let_go();
 		Receipt<R, A> { tid: tid, parcel: parcel }
 	}
 

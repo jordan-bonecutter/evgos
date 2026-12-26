@@ -36,6 +36,14 @@ impl Queue {
 		let blank = Envelope { user: 0, seq: 0, call: Call::Spawn() };
 		let taken = replace(Envelope)(held.unwrap(), blank);
 		self.head += 1;
+		if self.head >= 1024 {
+			let live = self.items.len - self.head;
+			for i in 0..live {
+				self.items.swap(i, self.head + i);
+			}
+			self.items.truncate(live);
+			self.head = 0;
+		}
 		Option<Envelope>::Some(taken)
 	}
 }

@@ -15,9 +15,9 @@ fn main() {
 	let waiter = (*rota).go(7, fn(r: &mut Rota) -> usize {
 		r.snooze(1, 10);
 		print("the waiter wants the latch\n");
-		r.seize(latch);
+		let mine = r.seize(latch);
 		print("the waiter got it by inheritance\n");
-		r.release(latch);
+		r.release(mine);
 		7
 	});
 	let hog = (*rota).go(6, fn(r: &mut Rota) -> usize {
@@ -28,10 +28,10 @@ fn main() {
 		6
 	});
 	let holder = (*rota).go(5, fn(r: &mut Rota) -> usize {
-		r.seize(latch);
+		let held = r.seize(latch);
 		print("the holder takes the latch\n");
 		busy(30);
-		r.release(latch);
+		r.release(held);
 		print("the holder lets go\n");
 		5
 	});

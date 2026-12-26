@@ -37,6 +37,11 @@ use std::string::String;
 use std::vec::copies;
 
 const LANE_LIMIT: usize = 4096;
+const PATH_LIMIT: usize = 4096;
+const USER_LIMIT: usize = 65536;
+const BITE: usize = 1048576;
+const SEEK_LIMIT: usize = 1099511627776;
+const STRETCH: usize = 16777216;
 const MOUNT_LIMIT: usize = 64;
 const FILE_LIMIT: usize = 1024;
 const SLOT_MASK: usize = 4294967295;
@@ -111,6 +116,9 @@ impl Kernel {
 		if !Kernel::within(allowance.lanes, parental.lanes) {
 			return Option<Warrant>::None();
 		}
+		if self.users.len >= USER_LIMIT {
+			return Option<Warrant>::None();
+		}
 		if !self.charged_children(warrant.user, 1) {
 			return Option<Warrant>::None();
 		}
@@ -132,10 +140,6 @@ impl Kernel {
 
 	fn within(asked: usize, granted: usize) -> bool {
 		granted == 0 || (asked != 0 && asked <= granted)
-	}
-
-	method& fits(user: usize, used: usize, cap: usize, more: usize) -> bool {
-		cap == 0 || used + more <= cap
 	}
 
 	mut method& charged_children(from: usize, count: usize) -> bool {
@@ -301,12 +305,43 @@ impl Kernel {
 				gone += 1;
 			}
 		}
+		let lanes_lost: usize = 0;
+		for l in 0..self.lanes.len {
+			if self.descends(self.lanes.try_index(l).unwrap().owner, child) {
+				lanes_lost += 1;
+			}
+		}
+		for s in 0..self.owed.len {
+			let pending = self.owed.try_index(s).unwrap().open
+				&& self.owed.try_index(s).unwrap().reply is None;
+			if pending {
+				let road = self.owed.try_index(s).unwrap().lane;
+				if road < self.lanes.len {
+					let served_by = self.lanes.try_index(road).unwrap().owner;
+					if !self.users.try_index(served_by).unwrap().alive {
+						let asker = self.owed.try_index(s).unwrap().asker;
+						let turn = self.owed.try_index(s).unwrap().gen;
+						*self.owed.try_index(s).unwrap() = Owed {
+							asker: asker,
+							lane: road,
+							gen: turn,
+							open: true,
+							reply: Option<Reply>::Some(Reply::Not(Fault::Refused())),
+						};
+					}
+				}
+			}
+		}
 		let who = user;
 		let depth: usize = 0;
 		while depth < 64 {
 			let paying = self.users.try_index(who).unwrap().used_children;
 			if paying >= gone {
 				self.users.try_index(who).unwrap().used_children = paying - gone;
+			}
+			let laned = self.users.try_index(who).unwrap().used_lanes;
+			if laned >= lanes_lost {
+				self.users.try_index(who).unwrap().used_lanes = laned - lanes_lost;
 			}
 			if self.users.try_index(who).unwrap().parent == who {
 				depth = 64;
@@ -337,6 +372,10 @@ impl Kernel {
 		if self.users.try_index(order.child).unwrap().mounts.len >= MOUNT_LIMIT {
 			return Reply::Not(Fault::Refused());
 		}
+		if order.path.as_str().len > PATH_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
+		let tidy = Kernel::tidied(order.path.as_str());
 		let to = Target::Hidden();
 		match order.grant {
 			Served(lane) => {
@@ -374,8 +413,30 @@ impl Kernel {
 			}
 		}
 		let child = self.users.try_index(order.child).unwrap();
-		child.mounts.push(Mount { at: order.path, to: to });
+		child.mounts.push(Mount { at: tidy, to: to });
 		Reply::Did(0)
+	}
+
+	fn tidied(raw: str) -> String {
+		let clean = String::new();
+		let pending = false;
+		let seen = false;
+		for i in 0..raw.len {
+			let byte = raw.data[i];
+			if byte == 47 {
+				if seen {
+					pending = true;
+				}
+			} else {
+				if pending {
+					clean.push(47);
+					pending = false;
+				}
+				clean.push(byte);
+				seen = true;
+			}
+		}
+		clean
 	}
 
 	method& room_of(user: usize, path: str) -> Option<Landing> {
@@ -457,7 +518,11 @@ impl Kernel {
 		}
 		let who = self.users.try_index(user).unwrap();
 		let open = Option<OpenFile>::Some(OpenFile { node: node, at: 0, writable: writable });
-		let slot = who.files.iter().position(fn(hold: &Hold) -> bool { hold.held.is_none() });
+		let slot = who.files
+			.iter()
+			.position(fn(hold: &Hold) -> bool {
+				hold.held.is_none() && hold.gen < 4294967295
+			});
 		if slot is Some {
 			let found = slot.unwrap();
 			let gen = who.files.try_index(found).unwrap().gen;
@@ -496,6 +561,9 @@ impl Kernel {
 	}
 
 	mut method& sought(user: usize, fd: usize, to: usize) -> Reply {
+		if to > SEEK_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
 		let open = self.handle(user, fd);
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
@@ -539,9 +607,18 @@ impl Kernel {
 		if !moved.writable {
 			return Reply::Not(Fault::ReadOnly());
 		}
+		if len > SEEK_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
 		let had = self.bodies.try_index(moved.node as File).unwrap().bytes.len;
 		let payer = self.bodies.try_index(moved.node as File).unwrap().owner;
+		if user != payer {
+			return Reply::Not(Fault::Refused());
+		}
 		if len > had {
+			if len - had > STRETCH {
+				return Reply::Not(Fault::Refused());
+			}
 			if !self.charged_bytes(payer, len - had) {
 				return Reply::Not(Fault::Refused());
 			}
@@ -567,10 +644,14 @@ impl Kernel {
 		if !(moved.node is File) {
 			return Reply::Not(Fault::NotAFile());
 		}
+		let want = count;
+		if want > BITE {
+			want = BITE;
+		}
 		let body = self.bodies.try_index(moved.node as File).unwrap();
 		let text = String::new();
 		let got: usize = 0;
-		while got < count && moved.at + got < body.bytes.len {
+		while got < want && moved.at + got < body.bytes.len {
 			text.push(*body.bytes.try_index(moved.at + got).unwrap());
 			got += 1;
 		}
@@ -591,10 +672,17 @@ impl Kernel {
 		if !moved.writable {
 			return Reply::Not(Fault::ReadOnly());
 		}
+		let take = data.as_str().len;
+		if take > BITE {
+			take = BITE;
+		}
 		let had = self.bodies.try_index(moved.node as File).unwrap().bytes.len;
 		let payer = self.bodies.try_index(moved.node as File).unwrap().owner;
-		let reach = moved.at + data.as_str().len;
+		let reach = moved.at + take;
 		if reach > had {
+			if user != payer {
+				return Reply::Not(Fault::Refused());
+			}
 			if !self.charged_bytes(payer, reach - had) {
 				return Reply::Not(Fault::Refused());
 			}
@@ -605,7 +693,11 @@ impl Kernel {
 			body.bytes.reserve(moved.at - body.bytes.len);
 			copies(u8)(&mut body.bytes, 0, moved.at);
 		}
-		for i in 0..text.len {
+		if take > text.len {
+			take = text.len;
+		}
+		fact bounded = take <= text.len;
+		for i in 0..take {
 			let at = moved.at + i;
 			if at < body.bytes.len {
 				*body.bytes.try_index(at).unwrap() = text.data[i];
@@ -613,9 +705,9 @@ impl Kernel {
 				body.bytes.push(text.data[i]);
 			}
 		}
-		moved.at += text.len;
+		moved.at += take;
 		self.rested(user, fd, moved);
-		Reply::Did(text.len)
+		Reply::Did(take)
 	}
 
 	mut method& made(user: usize, room: usize, path: String, directory: bool) -> Reply {
@@ -725,16 +817,30 @@ impl Kernel {
 		if self.lanes.try_index(lane).unwrap().queue.depth() >= LANE_LIMIT {
 			return Option<usize>::None();
 		}
-		let owing = Owed { asker: user, lane: lane, reply: Option<Reply>::None() };
-		let seq: usize = 0;
+		let slot: usize = 0;
+		let turn: usize = 0;
 		let reused = self.free.pop();
 		if reused is Some {
-			seq = reused.unwrap();
-			*self.owed.try_index(seq).unwrap() = owing;
+			slot = reused.unwrap();
+			turn = self.owed.try_index(slot).unwrap().gen + 1;
+			*self.owed.try_index(slot).unwrap() = Owed {
+				asker: user,
+				lane: lane,
+				gen: turn,
+				open: true,
+				reply: Option<Reply>::None(),
+			};
 		} else {
-			self.owed.push(owing);
-			seq = self.owed.len - 1;
+			self.owed.push(Owed {
+				asker: user,
+				lane: lane,
+				gen: 0,
+				open: true,
+				reply: Option<Reply>::None(),
+			});
+			slot = self.owed.len - 1;
 		}
+		let seq = (turn << 32) | slot;
 		self.lanes
 			.try_index(lane)
 			.unwrap().queue
@@ -759,32 +865,44 @@ impl Kernel {
 		if !self.sitting(warrant) {
 			return;
 		}
-		if seq >= self.owed.len {
+		let slot = seq & SLOT_MASK;
+		if slot >= self.owed.len {
 			return;
 		}
-		let asker = self.owed.try_index(seq).unwrap().asker;
+		if self.owed.try_index(slot).unwrap().gen != seq >> 32 {
+			return;
+		}
+		if !self.owed.try_index(slot).unwrap().open {
+			return;
+		}
+		let asker = self.owed.try_index(slot).unwrap().asker;
+		let turn = self.owed.try_index(slot).unwrap().gen;
+		let lane = self.owed.try_index(slot).unwrap().lane;
 		if !self.users.try_index(asker).unwrap().alive {
-			let left = self.owed.try_index(seq).unwrap().lane;
-			let old = replace(Owed)(
-				self.owed.try_index(seq).unwrap(),
-				Owed { asker: 0, lane: left, reply: Option<Reply>::None() },
-			);
-			self.free.push(seq);
+			*self.owed.try_index(slot).unwrap() = Owed {
+				asker: 0,
+				lane: lane,
+				gen: turn,
+				open: false,
+				reply: Option<Reply>::None(),
+			};
+			self.free.push(slot);
 			return;
 		}
-		let lane = self.owed.try_index(seq).unwrap().lane;
 		if lane >= self.lanes.len {
 			return;
 		}
 		if self.lanes.try_index(lane).unwrap().owner != warrant.user {
 			return;
 		}
-		if self.owed.try_index(seq).unwrap().reply is Some {
+		if self.owed.try_index(slot).unwrap().reply is Some {
 			return;
 		}
-		*self.owed.try_index(seq).unwrap() = Owed {
+		*self.owed.try_index(slot).unwrap() = Owed {
 			asker: asker,
 			lane: lane,
+			gen: turn,
+			open: true,
 			reply: Option<Reply>::Some(reply),
 		};
 	}
@@ -793,19 +911,37 @@ impl Kernel {
 		if !self.sitting(warrant) {
 			return Option<Reply>::None();
 		}
-		if seq >= self.owed.len {
+		let slot = seq & SLOT_MASK;
+		if slot >= self.owed.len {
 			return Option<Reply>::None();
 		}
-		if self.owed.try_index(seq).unwrap().asker != warrant.user {
+		if self.owed.try_index(slot).unwrap().gen != seq >> 32 {
 			return Option<Reply>::None();
 		}
-		let lane = self.owed.try_index(seq).unwrap().lane;
+		if self.owed.try_index(slot).unwrap().asker != warrant.user {
+			return Option<Reply>::None();
+		}
+		let lane = self.owed.try_index(slot).unwrap().lane;
+		let turn = self.owed.try_index(slot).unwrap().gen;
 		let old = replace(Owed)(
-			self.owed.try_index(seq).unwrap(),
-			Owed { asker: warrant.user, lane: lane, reply: Option<Reply>::None() },
+			self.owed.try_index(slot).unwrap(),
+			Owed {
+				asker: warrant.user,
+				lane: lane,
+				gen: turn,
+				open: true,
+				reply: Option<Reply>::None(),
+			},
 		);
 		if old.reply is Some {
-			self.free.push(seq);
+			*self.owed.try_index(slot).unwrap() = Owed {
+				asker: warrant.user,
+				lane: lane,
+				gen: turn,
+				open: false,
+				reply: Option<Reply>::None(),
+			};
+			self.free.push(slot);
 		}
 		old.reply
 	}
@@ -923,6 +1059,9 @@ impl Kernel {
 	}
 
 	mut method& dispatch_open(user: usize, opening: Opening) -> Dispatch {
+		if opening.path.as_str().len > PATH_LIMIT {
+			return Dispatch::Done(Reply::Not(Fault::Refused()));
+		}
 		match self.resolve(user, opening.path.as_str()) {
 			Untouched => Dispatch::Done(self.opened(user, 0, opening.path, opening.make, true)),
 			Veiled => Dispatch::Done(Reply::Not(Fault::Missing())),
@@ -947,6 +1086,9 @@ impl Kernel {
 	}
 
 	mut method& dispatch_make(user: usize, making: Making) -> Dispatch {
+		if making.path.as_str().len > PATH_LIMIT {
+			return Dispatch::Done(Reply::Not(Fault::Refused()));
+		}
 		match self.resolve(user, making.path.as_str()) {
 			Untouched => Dispatch::Done(self.made(user, 0, making.path, making.directory)),
 			Veiled => Dispatch::Done(Reply::Not(Fault::Missing())),
@@ -980,17 +1122,17 @@ impl Kernel {
 			return Dispatch::Done(self.native(user, call));
 		}
 		let remote = node as Away;
+		let sent = self.refit(call, remote.fd);
+		let seq = self.post(remote.lane, user, sent);
+		if seq is None {
+			return Dispatch::Done(Reply::Not(Fault::Refused()));
+		}
 		if closing {
 			let who = self.users.try_index(user).unwrap();
 			*who.files.try_index(fd & SLOT_MASK).unwrap() = Hold {
 				gen: (fd >> 32) + 1,
 				held: Option<OpenFile>::None(),
 			};
-		}
-		let sent = self.refit(call, remote.fd);
-		let seq = self.post(remote.lane, user, sent);
-		if seq is None {
-			return Dispatch::Done(Reply::Not(Fault::Refused()));
 		}
 		Dispatch::Posted(Posting { seq: seq.unwrap(), adopt: Option<usize>::None() })
 	}

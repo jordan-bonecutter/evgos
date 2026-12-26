@@ -4,5 +4,7 @@ use std::option::Option;
 type Owed = struct {
 	asker: usize;
 	lane: usize;
+	gen: usize;
+	open: bool;
 	reply: Option<Reply>;
 };

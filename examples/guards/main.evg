@@ -11,6 +11,7 @@ use std::kernel::making::Making;
 use std::kernel::opening::Opening;
 use std::kernel::reading::Reading;
 use std::kernel::reply::Reply;
+use std::kernel::seeking::Seeking;
 use std::kernel::shelling::Shelling;
 use std::kernel::warrant::Warrant;
 use std::kernel::writing::Writing;
@@ -326,4 +327,64 @@ fn main() {
 	let lane_one = kernel.make_lane(&capped);
 	let lane_two = kernel.make_lane(&capped);
 	print("a second lane past the ration: refused {lane_one is Some && lane_two is None}\n");
+	let keeper = kernel
+		.warranted_spawn(&root, Allowance { bytes: 0, children: 2, lanes: 1 })
+		.expect("a lane keeper");
+	let maker = kernel
+		.warranted_spawn(&keeper, Allowance { bytes: 0, children: 1, lanes: 1 })
+		.expect("a lane maker");
+	let spent_lane = kernel.make_lane(&maker).expect("the maker's lane");
+	let blocked = kernel.make_lane(&keeper);
+	let reaped = run(&mut kernel, &keeper, Call::End(maker.user));
+	let freed = kernel.make_lane(&keeper);
+	print("ending refunds the lane ration: {blocked is None && reaped is Did && freed is Some}\n");
+	let long = String::new();
+	for i in 0..5000 {
+		long.push(97);
+	}
+	let winding = run(&mut kernel, &root, Call::Open(Opening { path: long, make: true }));
+	print("a five thousand byte path: refused {refused(winding)}\n");
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text(
+				"tidy///"
+			),
+			grant: Grant::Bound(text("pub")),
+		}),
+	);
+	let neat = run(
+		&mut kernel,
+		&victim,
+		Call::Open(Opening { path: text("tidy/readme"), make: false }),
+	);
+	print("a sloppy mount still matches: {neat is Did}\n");
+	let horizon = run(&mut kernel, &root, Call::Seek(Seeking { fd: fd, to: 1125899906842624 }));
+	print("a seek past the horizon: refused {refused(horizon)}\n");
+	let meddled = run(&mut kernel, &victim, Call::Grow(Growing { fd: granted, len: 50 }));
+	print("growing another's file: refused {refused(meddled)}\n");
+	let stranded = kernel
+		.warranted_spawn(&root, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("a doomed handler");
+	let slane = kernel.make_lane(&stranded).expect("its lane");
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text("svc2"),
+			grant: Grant::Served(slane),
+		}),
+	);
+	let hung = posted_seq(
+		&mut kernel,
+		&victim,
+		Call::Open(Opening { path: text("svc2/x"), make: true }),
+	);
+	run(&mut kernel, &root, Call::End(stranded.user));
+	let freed_reply = kernel.answered(&victim, hung);
+	let unblocked = freed_reply is Some && refused(freed_reply.unwrap());
+	print("ending a handler unblocks its clients: {unblocked}\n");
 }

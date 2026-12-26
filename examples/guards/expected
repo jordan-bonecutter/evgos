@@ -32,3 +32,9 @@ a file grows within the budget: true
 a byte past the budget: refused true
 shrinking refunds the budget: true
 a second lane past the ration: refused true
+ending refunds the lane ration: true
+a five thousand byte path: refused true
+a sloppy mount still matches: true
+a seek past the horizon: refused true
+growing another's file: refused true
+ending a handler unblocks its clients: true

@@ -1,0 +1,4 @@
+type Grip = struct {
+	latch: usize;
+	mark: owned(array(u8, 1));
+};

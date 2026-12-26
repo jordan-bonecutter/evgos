@@ -83,8 +83,15 @@ too: a user spends what its parent allots. A spawn carries an allowance —
 bytes, children, lanes, each at most the parent's own — and every use
 charges the whole ancestor chain, so a subtree can never outgrow what its
 root was given and a fork bomb dies at whichever ancestor runs out. Bytes
-charge the file's creator and shrinking refunds them; ending a subtree
-refunds its heads.
+charge the file's creator — and only the creator may change a file's
+footprint, so nobody can spend another's allowance — shrinking refunds
+them, and ending a subtree refunds its heads and answers its stranded
+callers with a refusal. Offsets and paths are bounded, call work is
+bounded, answer slots carry generations like descriptors, and a seized
+latch comes back as a `Grip` that only `release` can consume — abandoning
+a lock is a compile error. Known debts, filed as asks: kernel allocation
+panics instead of failing the one call (std wants a non-panicking reserve),
+and `adopt` must become kernel-internal at the ring-3 boundary.
 Identity is a `Warrant`: a move-only token holding an owned mark whose
 address the kernel recorded when it was minted. Calls take the warrant, not
 a user number, so identity cannot be copied, forged, or passed as an
