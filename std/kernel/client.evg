@@ -1,3 +1,4 @@
+use std::kernel::allowance::Allowance;
 use std::kernel::call::Call;
 use std::kernel::dispatch::Dispatch;
 use std::kernel::envelope::Envelope;
@@ -33,9 +34,13 @@ fn syscall(shared: &volatile Mutex<Kernel>, warrant: &const Warrant, call: Call)
 	}
 }
 
-fn spawn_under(shared: &volatile Mutex<Kernel>, warrant: &const Warrant) -> Option<Warrant> {
+fn spawn_under(
+	shared: &volatile Mutex<Kernel>,
+	warrant: &const Warrant,
+	allowance: Allowance,
+) -> Option<Warrant> {
 	Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> Option<Warrant> {
-		k.warranted_spawn(warrant)
+		k.warranted_spawn(warrant, allowance)
 	})
 }
 

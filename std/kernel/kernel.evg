@@ -1,4 +1,5 @@
 use std::box::Box;
+use std::kernel::allowance::Allowance;
 use std::kernel::body::Body;
 use std::kernel::call::Call;
 use std::kernel::dispatch::Dispatch;
@@ -65,6 +66,10 @@ impl Kernel {
 			alive: true,
 			badge: 0,
 			layer: Option<usize>::None(),
+			allowance: Allowance { bytes: 0, children: 0, lanes: 0 },
+			used_bytes: 0,
+			used_children: 0,
+			used_lanes: 0,
 			mounts: Vec<Mount>::new(),
 			files: Vec<Hold>::new(),
 		});
@@ -92,8 +97,21 @@ impl Kernel {
 		Option<Warrant>::Some(Warrant { user: 0, mark: mark })
 	}
 
-	mut method& warranted_spawn(warrant: &const Warrant) -> Option<Warrant> {
+	mut method& warranted_spawn(warrant: &const Warrant, allowance: Allowance) -> Option<Warrant> {
 		if !self.sitting(warrant) {
+			return Option<Warrant>::None();
+		}
+		let parental = self.users.try_index(warrant.user).unwrap().allowance;
+		if !Kernel::within(allowance.bytes, parental.bytes) {
+			return Option<Warrant>::None();
+		}
+		if !Kernel::within(allowance.children, parental.children) {
+			return Option<Warrant>::None();
+		}
+		if !Kernel::within(allowance.lanes, parental.lanes) {
+			return Option<Warrant>::None();
+		}
+		if !self.charged_children(warrant.user, 1) {
 			return Option<Warrant>::None();
 		}
 		let mark = Kernel::minted();
@@ -102,10 +120,131 @@ impl Kernel {
 			alive: true,
 			badge: address(&*mark).into_u64(),
 			layer: Option<usize>::None(),
+			allowance: allowance,
+			used_bytes: 0,
+			used_children: 0,
+			used_lanes: 0,
 			mounts: Vec<Mount>::new(),
 			files: Vec<Hold>::new(),
 		});
 		Option<Warrant>::Some(Warrant { user: self.users.len - 1, mark: mark })
+	}
+
+	fn within(asked: usize, granted: usize) -> bool {
+		granted == 0 || (asked != 0 && asked <= granted)
+	}
+
+	method& fits(user: usize, used: usize, cap: usize, more: usize) -> bool {
+		cap == 0 || used + more <= cap
+	}
+
+	mut method& charged_children(from: usize, count: usize) -> bool {
+		let who = from;
+		let depth: usize = 0;
+		while depth < 64 {
+			let one = self.users.try_index(who).unwrap();
+			if !(one.allowance.children == 0
+				|| one.used_children + count <= one.allowance.children)
+			{
+				return false;
+			}
+			if one.parent == who {
+				depth = 64;
+			} else {
+				who = one.parent;
+				depth += 1;
+			}
+		}
+		who = from;
+		depth = 0;
+		while depth < 64 {
+			let paying = self.users.try_index(who).unwrap().used_children;
+			self.users.try_index(who).unwrap().used_children = paying + count;
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
+			}
+		}
+		true
+	}
+
+	mut method& charged_lanes(from: usize) -> bool {
+		let who = from;
+		let depth: usize = 0;
+		while depth < 64 {
+			let one = self.users.try_index(who).unwrap();
+			if !(one.allowance.lanes == 0 || one.used_lanes + 1 <= one.allowance.lanes) {
+				return false;
+			}
+			if one.parent == who {
+				depth = 64;
+			} else {
+				who = one.parent;
+				depth += 1;
+			}
+		}
+		who = from;
+		depth = 0;
+		while depth < 64 {
+			let paying = self.users.try_index(who).unwrap().used_lanes;
+			self.users.try_index(who).unwrap().used_lanes = paying + 1;
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
+			}
+		}
+		true
+	}
+
+	mut method& charged_bytes(from: usize, more: usize) -> bool {
+		let who = from;
+		let depth: usize = 0;
+		while depth < 64 {
+			let one = self.users.try_index(who).unwrap();
+			if !(one.allowance.bytes == 0 || one.used_bytes + more <= one.allowance.bytes) {
+				return false;
+			}
+			if one.parent == who {
+				depth = 64;
+			} else {
+				who = one.parent;
+				depth += 1;
+			}
+		}
+		who = from;
+		depth = 0;
+		while depth < 64 {
+			let paying = self.users.try_index(who).unwrap().used_bytes;
+			self.users.try_index(who).unwrap().used_bytes = paying + more;
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
+			}
+		}
+		true
+	}
+
+	mut method& refunded_bytes(from: usize, less: usize) {
+		let who = from;
+		let depth: usize = 0;
+		while depth < 64 {
+			let paying = self.users.try_index(who).unwrap().used_bytes;
+			if paying >= less {
+				self.users.try_index(who).unwrap().used_bytes = paying - less;
+			}
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
+			}
+		}
 	}
 
 	method& descends(owner: usize, ancestor: usize) -> bool {
@@ -137,7 +276,7 @@ impl Kernel {
 			Grow(growing) => self.grown(user, growing.fd, growing.len),
 			Read(reading) => self.readed(user, reading.fd, reading.count),
 			Write(writing) => self.written(user, writing.fd, writing.data),
-			Make(making) => self.made(0, making.path, making.directory),
+			Make(making) => self.made(user, 0, making.path, making.directory),
 			Spawn => Reply::Not(Fault::Refused()),
 			Shell(shelling) => self.shelled(user, shelling),
 			Layer(layering) => self.layered(user, layering),
@@ -160,6 +299,20 @@ impl Kernel {
 			if u != 0 && self.descends(u, child) {
 				self.snuffed(u);
 				gone += 1;
+			}
+		}
+		let who = user;
+		let depth: usize = 0;
+		while depth < 64 {
+			let paying = self.users.try_index(who).unwrap().used_children;
+			if paying >= gone {
+				self.users.try_index(who).unwrap().used_children = paying - gone;
+			}
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
 			}
 		}
 		Reply::Did(gone)
@@ -293,7 +446,7 @@ impl Kernel {
 			if !writable {
 				return Reply::Not(Fault::ReadOnly());
 			}
-			let created = self.created(room, path.as_str(), false);
+			let created = self.created(user, room, path.as_str(), false);
 			if created is None {
 				return Reply::Not(Fault::Missing());
 			}
@@ -386,6 +539,15 @@ impl Kernel {
 		if !moved.writable {
 			return Reply::Not(Fault::ReadOnly());
 		}
+		let had = self.bodies.try_index(moved.node as File).unwrap().bytes.len;
+		let payer = self.bodies.try_index(moved.node as File).unwrap().owner;
+		if len > had {
+			if !self.charged_bytes(payer, len - had) {
+				return Reply::Not(Fault::Refused());
+			}
+		} else {
+			self.refunded_bytes(payer, had - len);
+		}
 		let body = self.bodies.try_index(moved.node as File).unwrap();
 		if body.bytes.len < len {
 			body.bytes.reserve(len - body.bytes.len);
@@ -429,6 +591,14 @@ impl Kernel {
 		if !moved.writable {
 			return Reply::Not(Fault::ReadOnly());
 		}
+		let had = self.bodies.try_index(moved.node as File).unwrap().bytes.len;
+		let payer = self.bodies.try_index(moved.node as File).unwrap().owner;
+		let reach = moved.at + data.as_str().len;
+		if reach > had {
+			if !self.charged_bytes(payer, reach - had) {
+				return Reply::Not(Fault::Refused());
+			}
+		}
 		let body = self.bodies.try_index(moved.node as File).unwrap();
 		let text = data.as_str();
 		if body.bytes.len < moved.at {
@@ -448,8 +618,8 @@ impl Kernel {
 		Reply::Did(text.len)
 	}
 
-	mut method& made(room: usize, path: String, directory: bool) -> Reply {
-		let made = self.created(room, path.as_str(), directory);
+	mut method& made(user: usize, room: usize, path: String, directory: bool) -> Reply {
+		let made = self.created(user, room, path.as_str(), directory);
 		if made is None {
 			return Reply::Not(Fault::Missing());
 		}
@@ -489,7 +659,7 @@ impl Kernel {
 			})
 	}
 
-	mut method& created(room: usize, path: str, directory: bool) -> Option<Node> {
+	mut method& created(owner: usize, room: usize, path: str, directory: bool) -> Option<Node> {
 		let cut = path.len;
 		let cutting = true;
 		while cutting && cut > 0 {
@@ -525,7 +695,7 @@ impl Kernel {
 			self.rooms.push(Vec<Entry>::new());
 			node = Node::Dir(self.rooms.len - 1);
 		} else {
-			self.bodies.push(Body { bytes: Vec<u8>::new() });
+			self.bodies.push(Body { owner: owner, bytes: Vec<u8>::new() });
 			node = Node::File(self.bodies.len - 1);
 		}
 		let owned = String::new();
@@ -536,6 +706,9 @@ impl Kernel {
 
 	mut method& make_lane(warrant: &const Warrant) -> Option<usize> {
 		if !self.sitting(warrant) {
+			return Option<usize>::None();
+		}
+		if !self.charged_lanes(warrant.user) {
 			return Option<usize>::None();
 		}
 		self.lanes.push(Lane { owner: warrant.user, queue: Queue::new() });
@@ -775,7 +948,7 @@ impl Kernel {
 
 	mut method& dispatch_make(user: usize, making: Making) -> Dispatch {
 		match self.resolve(user, making.path.as_str()) {
-			Untouched => Dispatch::Done(self.made(0, making.path, making.directory)),
+			Untouched => Dispatch::Done(self.made(user, 0, making.path, making.directory)),
 			Veiled => Dispatch::Done(Reply::Not(Fault::Missing())),
 			Routed(route) => {
 				let seq = self.post(
@@ -792,7 +965,7 @@ impl Kernel {
 				if !landing.writable {
 					return Dispatch::Done(Reply::Not(Fault::ReadOnly()));
 				}
-				Dispatch::Done(self.made(landing.room, landing.rest, making.directory))
+				Dispatch::Done(self.made(user, landing.room, landing.rest, making.directory))
 			}
 		}
 	}

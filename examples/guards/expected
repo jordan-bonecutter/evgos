@@ -25,3 +25,10 @@ ending a subtree: did true
 the dead warrant: bad user true
 the grandchild died with it: bad user true
 granting a dead lane: refused true
+asking beyond the parent: refused true
+the chain absorbs a great-grandchild: true
+the fork bomb dies at the chain: refused true
+a file grows within the budget: true
+a byte past the budget: refused true
+shrinking refunds the budget: true
+a second lane past the ration: refused true

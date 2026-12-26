@@ -1,3 +1,4 @@
+use std::kernel::allowance::Allowance;
 use std::kernel::hold::Hold;
 use std::kernel::mount::Mount;
 use std::option::Option;
@@ -7,6 +8,10 @@ type User = struct {
 	alive: bool;
 	badge: u64;
 	layer: Option<usize>;
+	allowance: Allowance;
+	used_bytes: usize;
+	used_children: usize;
+	used_lanes: usize;
 	mounts: Vec<Mount>;
 	files: Vec<Hold>;
 };

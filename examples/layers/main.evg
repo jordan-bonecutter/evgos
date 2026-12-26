@@ -1,3 +1,4 @@
+use std::kernel::allowance::Allowance;
 use std::kernel::call::Call;
 use std::kernel::client::lane_for;
 use std::kernel::client::serve_done;
@@ -121,7 +122,9 @@ fn main() {
 	let state = Mutex<Kernel>::new(kernel);
 	let shared = &volatile state;
 	syscall(shared, &root, Call::Make(Making { path: text("dos"), directory: true }));
-	let child = spawn_under(shared, &root).expect("a child warrant");
+	let child = spawn_under(shared, &root, Allowance { bytes: 0, children: 0, lanes: 0 }).expect(
+		"a child warrant"
+	);
 	let lane = lane_for(shared, &root).expect("a lane");
 	syscall(shared, &root, Call::Layer(Layering { child: child.user, channel: lane }));
 	let counts = both(fn() -> usize { dos(shared, lane, &root) }, fn() -> usize {

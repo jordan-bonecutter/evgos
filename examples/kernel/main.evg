@@ -1,3 +1,4 @@
+use std::kernel::allowance::Allowance;
 use std::kernel::call::Call;
 use std::kernel::dispatch::Dispatch;
 use std::kernel::fault::Fault;
@@ -48,7 +49,9 @@ fn main() {
 	}
 	let size = run(&mut kernel, &me, Call::Size(fd));
 	print("the file holds {fd_of(size)} bytes\n");
-	let child = kernel.warranted_spawn(&me).expect("a child warrant");
+	let child = kernel
+		.warranted_spawn(&me, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("a child warrant");
 	print("spawned user {child.user}\n");
 	let their = fd_of(
 		run(&mut kernel, &child, Call::Open(Opening { path: text("etc/motd"), make: false }))

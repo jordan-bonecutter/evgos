@@ -1,3 +1,4 @@
 type Body = struct {
+	owner: usize;
 	bytes: Vec<u8>;
 };

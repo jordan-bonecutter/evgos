@@ -1,0 +1,5 @@
+type Allowance = struct {
+	bytes: usize;
+	children: usize;
+	lanes: usize;
+};

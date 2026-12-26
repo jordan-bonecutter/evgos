@@ -78,7 +78,13 @@ open, close, seek, size, grow, read, write, make, spawn, shell, layer,
 end. `End` is the kill switch: a parent ends a child and the whole subtree
 dies by badge revocation — every warrant under it refuses on its next call,
 its lanes stop taking posts, grants onto dead lanes refuse, and answers
-nobody can collect are recycled when they arrive.
+nobody can collect are recycled when they arrive. Budgets are one rule
+too: a user spends what its parent allots. A spawn carries an allowance —
+bytes, children, lanes, each at most the parent's own — and every use
+charges the whole ancestor chain, so a subtree can never outgrow what its
+root was given and a fork bomb dies at whichever ancestor runs out. Bytes
+charge the file's creator and shrinking refunds them; ending a subtree
+refunds its heads.
 Identity is a `Warrant`: a move-only token holding an owned mark whose
 address the kernel recorded when it was minted. Calls take the warrant, not
 a user number, so identity cannot be copied, forged, or passed as an

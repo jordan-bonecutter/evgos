@@ -1,8 +1,10 @@
 use std::box::Box;
+use std::kernel::allowance::Allowance;
 use std::kernel::call::Call;
 use std::kernel::dispatch::Dispatch;
 use std::kernel::fault::Fault;
 use std::kernel::grant::Grant;
+use std::kernel::growing::Growing;
 use std::kernel::kernel::Kernel;
 use std::kernel::layering::Layering;
 use std::kernel::making::Making;
@@ -81,8 +83,12 @@ fn posted_seq(kernel: &mut Kernel, warrant: &const Warrant, call: Call) -> usize
 fn main() {
 	let kernel = Kernel::new();
 	let root = kernel.first_warrant().expect("the first warrant");
-	let mallory = kernel.warranted_spawn(&root).expect("mallory");
-	let victim = kernel.warranted_spawn(&root).expect("a victim");
+	let mallory = kernel
+		.warranted_spawn(&root, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("mallory");
+	let victim = kernel
+		.warranted_spawn(&root, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("a victim");
 	let lane = kernel.make_lane(&root).expect("a lane");
 	run(
 		&mut kernel,
@@ -125,7 +131,9 @@ fn main() {
 	);
 	print("an init wiring a child to a sibling service: did {delegated is Did}\n");
 	let visa = kernel.make_lane(&victim).expect("the victim's lane");
-	let mini = kernel.warranted_spawn(&mallory).expect("a grandchild");
+	let mini = kernel
+		.warranted_spawn(&mallory, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("a grandchild");
 	let outside = run(
 		&mut kernel,
 		&mallory,
@@ -265,8 +273,12 @@ fn main() {
 	let stale = run(&mut kernel, &root, Call::Read(Reading { fd: first, count: 1 }));
 	let differ = first != second;
 	print("a stale descriptor after reuse: bad {bad_fd(stale)} and the numbers differ {differ}\n");
-	let doomed = kernel.warranted_spawn(&root).expect("a doomed child");
-	let heir = kernel.warranted_spawn(&doomed).expect("an heir");
+	let doomed = kernel
+		.warranted_spawn(&root, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("a doomed child");
+	let heir = kernel
+		.warranted_spawn(&doomed, Allowance { bytes: 0, children: 0, lanes: 0 })
+		.expect("an heir");
 	let dlane = kernel.make_lane(&doomed).expect("the doomed lane");
 	let wrong = run(&mut kernel, &mallory, Call::End(doomed.user));
 	print("ending a stranger's child: refused {refused(wrong)}\n");
@@ -286,4 +298,32 @@ fn main() {
 		}),
 	);
 	print("granting a dead lane: refused {refused(haunted)}\n");
+	let capped = kernel
+		.warranted_spawn(&root, Allowance { bytes: 10, children: 2, lanes: 1 })
+		.expect("a capped child");
+	let greedy_ask = kernel.warranted_spawn(
+		&capped,
+		Allowance { bytes: 99, children: 1, lanes: 1 },
+	);
+	print("asking beyond the parent: refused {greedy_ask is None}\n");
+	let one = kernel
+		.warranted_spawn(&capped, Allowance { bytes: 5, children: 1, lanes: 1 })
+		.expect("one grandchild");
+	let two = kernel.warranted_spawn(&one, Allowance { bytes: 5, children: 1, lanes: 1 });
+	print("the chain absorbs a great-grandchild: {two is Some}\n");
+	let three = kernel.warranted_spawn(&one, Allowance { bytes: 5, children: 1, lanes: 1 });
+	print("the fork bomb dies at the chain: refused {three is None}\n");
+	let qfd = did(
+		run(&mut kernel, &capped, Call::Open(Opening { path: text("qfile"), make: true }))
+	);
+	let grew = run(&mut kernel, &capped, Call::Grow(Growing { fd: qfd, len: 10 }));
+	print("a file grows within the budget: {grew is Did}\n");
+	let over = run(&mut kernel, &capped, Call::Grow(Growing { fd: qfd, len: 11 }));
+	print("a byte past the budget: refused {refused(over)}\n");
+	run(&mut kernel, &capped, Call::Grow(Growing { fd: qfd, len: 2 }));
+	let regrew = run(&mut kernel, &capped, Call::Grow(Growing { fd: qfd, len: 9 }));
+	print("shrinking refunds the budget: {regrew is Did}\n");
+	let lane_one = kernel.make_lane(&capped);
+	let lane_two = kernel.make_lane(&capped);
+	print("a second lane past the ration: refused {lane_one is Some && lane_two is None}\n");
 }
