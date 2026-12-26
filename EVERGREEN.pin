@@ -1,4 +1,3 @@
 # The Evergreen checkout this OS builds against.
-# sync-links.sh links its modules in; verify.sh uses its build/stage2.
-# Interim: symlink overlay. Swaps to repeated --root flags when overlay-roots lands.
-commit=2c20ecca
+# verify.sh overlays it via EVG_ROOT; this repo's modules shadow it.
+commit=b786f689

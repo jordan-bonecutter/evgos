@@ -50,7 +50,7 @@ export EVERGREEN_ROOT=/path/to/evergreen   # a checkout at EVERGREEN.pin's commi
 ./verify.sh                                # links the language's modules in, builds and boots every example
 ```
 
-`sync-links.sh` overlays the language's module directories with symlinks
-(gitignored); when the compiler's repeated `--root` flag lands, the links go
-away and two flags replace them. The OS's own modules — `std/kernel`,
-`platforms/x86_64-pc`, the examples — always shadow the checkout.
+The compiler stacks roots: this repository first, then `EVG_ROOT` (the
+checkout), first hit winning per module directory — so the OS's own modules,
+`std/kernel` and `platforms/x86_64-pc`, always shadow the checkout, and
+nothing of the language lives in this tree.

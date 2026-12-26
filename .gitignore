@@ -1,8 +1,1 @@
 build/
-std/*
-!std/kernel
-platforms/*
-!platforms/x86_64-pc
-machines
-core
-tests
