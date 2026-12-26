@@ -5,6 +5,7 @@ type Chore = struct {
 	context: Context;
 	heap: usize;
 	priority: usize;
+	boost: usize;
 	standing: Standing;
 	word: usize;
 };

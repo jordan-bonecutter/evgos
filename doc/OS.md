@@ -176,8 +176,15 @@ reference manuals).
    be left closed, because dropping the guard is what reopens it and
    forgetting it is a compile error. `examples/os` proves it: a spinner
    that never yields is preempted by an alarm that wakes a higher chore.
-   What remains for realtime: priority inheritance on the one kernel lock
-   and per-user tick budgets.
+   A `Latch` carries priority inheritance: seizing a held latch lends the
+   waiter's priority to the owner, so a middle chore cannot wedge between
+   them — the Mars Pathfinder failure, refused by construction, and
+   `examples/os` proves it with a hog that butts in and loses. What remains
+   for realtime: per-user tick budgets, and the kernel's lock swapping onto
+   the latch when the kernel reaches the metal. One sizing note for small
+   machines: a chore costs its stack plus the heap's first chunk — the
+   chunk is sized for machines where reserving is free, and an ask is filed
+   to make it fit machines where reserving is real.
 5. **Devices.** virtio over PCI, as QEMU offers them: block (a file system),
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs

@@ -1,5 +1,6 @@
 use platform::alarm::Alarm;
 use platform::chore::Chore;
+use platform::latch::Latch;
 use platform::context::Context;
 use platform::receipt::Receipt;
 use platform::standing::Standing;
@@ -38,25 +39,30 @@ fn let_go() by {trustme} {
 	memory_out_wide(HELD_SLOT, memory_in_wide(HELD_SLOT) - 1);
 }
 
+const LATCH_WORDS: usize = 1152921504606846976;
+
 type Rota = struct {
 	chores: Vec<Chore>;
 	current: usize;
 	warden: usize;
 	alarms: Vec<Alarm>;
+	latches: Vec<Latch>;
 };
 
 impl Rota {
 	fn fresh() -> Rota {
 		let rota = Rota {
-			chores: Vec<Chore>::new(),
+			chores: Vec<Chore>::with_capacity(64),
 			current: 0,
 			warden: 0,
 			alarms: Vec<Alarm>::new(),
+			latches: Vec<Latch>::new(),
 		};
 		rota.chores.push(Chore {
 			context: Context { stack: 0, heap: heap_base() },
 			heap: 0,
 			priority: 0,
+			boost: 0,
 			standing: Standing::Ready(),
 			word: 0,
 		});
@@ -66,16 +72,22 @@ impl Rota {
 	method& pick() -> usize {
 		let top = max_of(VecIter<Chore>, usize, fn(one: &Chore) -> usize {
 			if one.standing is Ready {
-				return one.priority;
+				let eff = one.priority;
+				if one.boost > eff {
+					eff = one.boost;
+				}
+				return eff;
 			}
 			0
 		})(self.chores.iter());
 		let best = top.expect("every chore is asleep");
-		let at = self.chores
-			.iter()
-			.position(fn(one: &Chore) -> bool {
-				one.standing is Ready && one.priority == best
-			});
+		let at = self.chores.iter().position(fn(one: &Chore) -> bool {
+			let eff = one.priority;
+			if one.boost > eff {
+				eff = one.boost;
+			}
+			one.standing is Ready && eff == best
+		});
 		at.expect("every chore is asleep")
 	}
 
@@ -155,6 +167,7 @@ impl Rota {
 		}
 	}
 
+	#[no_inline]
 	mut method& bailiff_loop() -> never {
 		let mine = self.warden;
 		let forever = true;
@@ -185,6 +198,39 @@ impl Rota {
 		welcome_interrupts();
 	}
 
+	mut method& latched() -> usize {
+		self.latches.push(Latch { held: false, owner: 0 });
+		self.latches.len - 1
+	}
+
+	mut method& seize(latch: usize) {
+		while self.latches.try_index(latch).unwrap().held {
+			let mine = self.chores.try_index(self.current).unwrap().priority;
+			let lent = self.chores.try_index(self.current).unwrap().boost;
+			if lent > mine {
+				mine = lent;
+			}
+			let owner = self.latches.try_index(latch).unwrap().owner;
+			if mine > self.chores.try_index(owner).unwrap().boost {
+				self.chores.try_index(owner).unwrap().boost = mine;
+			}
+			self.wait(LATCH_WORDS + latch);
+		}
+		*self.latches.try_index(latch).unwrap() = Latch { held: true, owner: self.current };
+	}
+
+	mut method& release(latch: usize) {
+		if !self.latches.try_index(latch).unwrap().held {
+			return;
+		}
+		if self.latches.try_index(latch).unwrap().owner != self.current {
+			return;
+		}
+		*self.latches.try_index(latch).unwrap() = Latch { held: false, owner: 0 };
+		self.chores.try_index(self.current).unwrap().boost = 0;
+		self.wake(LATCH_WORDS + latch);
+	}
+
 	mut method& settled() {
 		self.warden = 0;
 		noted(BAILIFF_SLOT, 0);
@@ -197,6 +243,7 @@ impl Rota {
 			context: Context { stack: 0, heap: heap },
 			heap: heap,
 			priority: priority,
+			boost: 0,
 			standing: Standing::Ready(),
 			word: 0,
 		});
@@ -221,14 +268,19 @@ impl Rota {
 		let_go();
 		if begin(&mut self.chores.try_index(tid).unwrap().context, heap) {
 			let_go();
-			let mine = replace(Option<A>)(&mut (*parcel).task, Option<A>::None());
-			if mine is Some {
-				let job = mine.unwrap();
-				(*parcel).result = Option<R>::Some(job(&mut *self));
-			}
+			self.worked(&mut *parcel);
 			self.finish_current();
 		}
 		Receipt<R, A> { tid: tid, parcel: parcel }
+	}
+
+	#[no_inline]
+	mut method& worked<R, A: CallOnce<&mut Rota, R>>(started: &mut Started<R, A>) {
+		let mine = replace(Option<A>)(&mut started.task, Option<A>::None());
+		if mine is Some {
+			let job = mine.unwrap();
+			started.result = Option<R>::Some(job(&mut *self));
+		}
 	}
 
 	mut method& join<R, A>(receipt: Receipt<R, A>) -> R {

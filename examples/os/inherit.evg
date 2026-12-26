@@ -1,0 +1,45 @@
+use platform::interrupts::tick_every;
+use platform::interrupts::ticks;
+use platform::rota::Rota;
+use std::box::Box;
+
+fn busy(spans: u64) {
+	let end = ticks() + spans;
+	while ticks() < end {}
+}
+
+fn main() {
+	tick_every(100);
+	let rota = Box<Rota>::new(Rota::fresh()).leak();
+	let latch = (*rota).latched();
+	let waiter = (*rota).go(7, fn(r: &mut Rota) -> usize {
+		r.snooze(1, 10);
+		print("the waiter wants the latch\n");
+		r.seize(latch);
+		print("the waiter got it by inheritance\n");
+		r.release(latch);
+		7
+	});
+	let hog = (*rota).go(6, fn(r: &mut Rota) -> usize {
+		r.snooze(2, 5);
+		print("the hog butts in\n");
+		busy(80);
+		print("the hog finishes last\n");
+		6
+	});
+	let holder = (*rota).go(5, fn(r: &mut Rota) -> usize {
+		r.seize(latch);
+		print("the holder takes the latch\n");
+		busy(30);
+		r.release(latch);
+		print("the holder lets go\n");
+		5
+	});
+	(*rota).preemptible();
+	let first = (*rota).join(waiter);
+	let second = (*rota).join(hog);
+	let third = (*rota).join(holder);
+	(*rota).settled();
+	print("the rota returned {first} then {second} then {third}\n");
+	let bye = Box<Rota>::adopt(rota);
+}

@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-enum { MEMORY = 256 << 20, RECORD = 0x9000, MAP = 0x9100, SEARCHED = 8192 };
+enum { MEMORY = 768 << 20, RECORD = 0x9000, MAP = 0x9100, SEARCHED = 8192 };
 enum { COM1 = 0x3F8, LINE_CONTROL = COM1 + 3, LINE_STATUS = COM1 + 5, DIVISOR_LATCH = 0x80, DEBUG_EXIT = 0xF4 };
 
 struct multiboot {

@@ -1,0 +1,4 @@
+type Latch = struct {
+	held: bool;
+	owner: usize;
+};

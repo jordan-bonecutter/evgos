@@ -6,14 +6,14 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 out=$root/build/os
 mkdir -p "$out"
-for name in main overflow screen keys flip gpu_blit paging chores preempt; do
+for name in main overflow screen keys flip gpu_blit paging chores preempt inherit; do
 	"$compiler" "$here/$name.evg" --root "$root" --platform x86_64-pc ${CHECK:+--check} -o "$out/$name.img"
 done
 if command -v qemu-system-x86_64 > /dev/null; then
 	by=qemu-system-x86_64
 	run() {
 		rm -f "$out/serial"
-		timeout 60 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 256M \
+		timeout 60 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 768M \
 			-device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
 			-kernel "$1"
 	}
@@ -44,10 +44,11 @@ booted gpu_blit 1 "$here/gpu_blit.expected"
 booted paging 1 "$here/paging.expected"
 booted chores 1 "$here/chores.expected"
 booted preempt 1 "$here/preempt.expected"
+booted inherit 1 "$here/inherit.expected"
 echo "os ok: $by boots evergreen, main prints over serial, and a stack overflow stops at the guard page"
 if [ "$by" = qemu-system-x86_64 ]; then
 	rm -f "$out/serial" "$out/monitor"
-	timeout 90 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 256M \
+	timeout 90 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 768M \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
 		-monitor unix:"$out/monitor",server,nowait -kernel "$out/keys.img" &
 	typist=$!
@@ -93,7 +94,7 @@ if [ -n "$ovmf" ] && command -v qemu-system-x86_64 > /dev/null; then
 		local name=$1 wanted=$2 marker=$3 expected=$4 status=0
 		cp "$out/$name.efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 		rm -f "$out/serial"
-		timeout 120 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 256M \
+		timeout 120 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 768M \
 			-device VGA -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
 			-drive if=pflash,format=raw,readonly=on,file="$ovmf" \
 			-drive if=pflash,format=raw,file="$out/vars.fd" \
