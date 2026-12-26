@@ -1,0 +1,6 @@
+type Target = pattern {
+	Direct(usize),
+	Shown(usize),
+	Served(usize),
+	Hidden,
+};

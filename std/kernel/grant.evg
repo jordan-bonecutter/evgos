@@ -1,0 +1,8 @@
+use std::string::String;
+
+type Grant = pattern {
+	Served(usize),
+	Bound(String),
+	Shown(String),
+	Hidden,
+};

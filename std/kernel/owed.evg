@@ -1,0 +1,8 @@
+use std::kernel::reply::Reply;
+use std::option::Option;
+
+type Owed = struct {
+	asker: usize;
+	lane: usize;
+	reply: Option<Reply>;
+};

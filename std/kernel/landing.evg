@@ -1,0 +1,7 @@
+use std::string::String;
+
+type Landing = struct {
+	room: usize;
+	rest: String;
+	writable: bool;
+};

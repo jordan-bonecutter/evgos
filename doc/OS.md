@@ -69,6 +69,41 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   The one processor runs the pair in turn: the caller's own work first, then
   the task until it finishes. `std::sync::Mutex` works unchanged.
 
+## The kernel
+
+`std::kernel` is the core the operating system runs on: pure Evergreen, no
+trusted lines, tested with real threads on Linux before it ever touches
+metal. Files are shared memory with a length; eleven calls cover them —
+open, close, seek, size, grow, read, write, make, spawn, shell, layer.
+Identity is a `Warrant`: a move-only token holding an owned mark whose
+address the kernel recorded when it was minted. Calls take the warrant, not
+a user number, so identity cannot be copied, forged, or passed as an
+argument; a spawn mints the child's warrant and the parent hands it to the
+thread it starts. A descriptor carries a generation beside its slot, so a
+descriptor used after its close refuses instead of touching whatever reused
+the slot — the POSIX footgun, closed because no ABI demands it stay open.
+
+Security is one rule: **a user sees what its parent configures it to see.**
+A parent grants pieces of its own view into a child at any path: `Bound` (a
+real directory, writable), `Shown` (the same, read-only — enforced at every
+write and make, and a read-only view cannot be re-granted writable),
+`Served` (a handler thread answers every call under that path: a VPN under
+`net`, a window manager under `wm`), or `Hidden` (the path looks missing).
+Nearest ancestor wins, then longest path, then latest grant, so a parent
+can hide a tree and grant back one corner of it. A `Layer` is the same idea
+at full depth: every call the child makes is served, so another operating
+system's view of the world is a handler away. Handlers answer through
+lanes, and lanes are owned: only the lane's maker may take its calls or
+answer them, only the asker may collect an answer, every channel is
+validated when it is installed — a grant may name a lane owned by the
+installer or any of its descendants, which is how an init program wires one
+child's service into another child's view — queues are bounded, and answer
+slots are recycled. `examples/guards` is the adversarial suite: stealing calls,
+forging answers, hiding, binding, read-only writes, and the escalation
+attempts, each refused. One dispatch, single-threaded, runs in about 110
+nanoseconds with the warrant and generation checks paid; what remains for
+speed is a wake word instead of the client's polling wait.
+
 ## What is trusted
 
 `grep trustme platforms/x86_64-pc` is the list. What matters is the amount of

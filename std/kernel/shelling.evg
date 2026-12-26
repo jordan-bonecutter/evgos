@@ -1,0 +1,8 @@
+use std::kernel::grant::Grant;
+use std::string::String;
+
+type Shelling = struct {
+	child: usize;
+	path: String;
+	grant: Grant;
+};

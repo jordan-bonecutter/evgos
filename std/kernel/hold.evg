@@ -1,0 +1,7 @@
+use std::kernel::open_file::OpenFile;
+use std::option::Option;
+
+type Hold = struct {
+	gen: usize;
+	held: Option<OpenFile>;
+};

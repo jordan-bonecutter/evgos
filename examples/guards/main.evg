@@ -1,0 +1,268 @@
+use std::box::Box;
+use std::kernel::call::Call;
+use std::kernel::dispatch::Dispatch;
+use std::kernel::fault::Fault;
+use std::kernel::grant::Grant;
+use std::kernel::kernel::Kernel;
+use std::kernel::layering::Layering;
+use std::kernel::making::Making;
+use std::kernel::opening::Opening;
+use std::kernel::reading::Reading;
+use std::kernel::reply::Reply;
+use std::kernel::shelling::Shelling;
+use std::kernel::warrant::Warrant;
+use std::kernel::writing::Writing;
+use std::option::Option;
+use std::string::String;
+
+fn text(label: str) -> String {
+	let made = String::new();
+	made.push_str(label);
+	made
+}
+
+fn run(kernel: &mut Kernel, warrant: &const Warrant, call: Call) -> Reply {
+	match kernel.dispatch(warrant, call) {
+		Done(reply) => reply,
+		Posted(posting) => Reply::Not(Fault::Refused()),
+	}
+}
+
+fn did(reply: Reply) -> usize {
+	match reply {
+		Did(n) => n,
+		Text(ignored) => 0,
+		Not(fault) => 0,
+	}
+}
+
+fn refused(reply: Reply) -> bool {
+	if reply is Not {
+		return (reply as Not) is Refused;
+	}
+	false
+}
+
+fn missing(reply: Reply) -> bool {
+	if reply is Not {
+		return (reply as Not) is Missing;
+	}
+	false
+}
+
+fn read_only(reply: Reply) -> bool {
+	if reply is Not {
+		return (reply as Not) is ReadOnly;
+	}
+	false
+}
+
+fn bad_user(reply: Reply) -> bool {
+	if reply is Not {
+		return (reply as Not) is BadUser;
+	}
+	false
+}
+
+fn bad_fd(reply: Reply) -> bool {
+	if reply is Not {
+		return (reply as Not) is BadDescriptor;
+	}
+	false
+}
+
+fn posted_seq(kernel: &mut Kernel, warrant: &const Warrant, call: Call) -> usize {
+	match kernel.dispatch(warrant, call) {
+		Done(reply) => 9999,
+		Posted(posting) => posting.seq,
+	}
+}
+
+fn main() {
+	let kernel = Kernel::new();
+	let root = kernel.first_warrant().expect("the first warrant");
+	let mallory = kernel.warranted_spawn(&root).expect("mallory");
+	let victim = kernel.warranted_spawn(&root).expect("a victim");
+	let lane = kernel.make_lane(&root).expect("a lane");
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling { child: victim.user, path: text("net"), grant: Grant::Served(lane) }),
+	);
+	let seq = posted_seq(
+		&mut kernel,
+		&victim,
+		Call::Open(Opening { path: text("net/out"), make: true }),
+	);
+	let stolen = kernel.serve_pop(&mallory, lane);
+	print("mallory drains the lane: {stolen is Some}\n");
+	kernel.serve_answer(&mallory, seq, Reply::Did(9));
+	print("mallory forges before the owner: {kernel.answered(&victim, seq) is Some}\n");
+	let envelope = kernel.serve_pop(&root, lane).expect("the owner should get the call");
+	let caller = envelope.user;
+	let answer_to = envelope.seq;
+	if envelope.call is Open {
+		let asked_for = envelope.call as Open;
+		let wanted = asked_for.path.as_str();
+		print("the owner sees caller {caller} asking for {wanted}\n");
+	}
+	kernel.serve_answer(&root, answer_to, Reply::Did(7));
+	print("mallory steals the answer: {kernel.answered(&mallory, seq) is Some}\n");
+	let gotten = kernel.answered(&victim, seq);
+	print("the victim collects: {gotten is Some}\n");
+	let forged = Warrant { user: victim.user, mark: Box<array(u8, 1)>::new([0; 1]).leak() };
+	let faked = run(&mut kernel, &forged, Call::Size(0));
+	print("a forged warrant: bad user {bad_user(faked)}\n");
+	let foreign = kernel.make_lane(&mallory).expect("a lane of mallory's");
+	let delegated = run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text("svc"),
+			grant: Grant::Served(foreign),
+		}),
+	);
+	print("an init wiring a child to a sibling service: did {delegated is Did}\n");
+	let visa = kernel.make_lane(&victim).expect("the victim's lane");
+	let mini = kernel.warranted_spawn(&mallory).expect("a grandchild");
+	let outside = run(
+		&mut kernel,
+		&mallory,
+		Call::Shell(Shelling { child: mini.user, path: text("x"), grant: Grant::Served(visa) }),
+	);
+	print("shelling with a stranger's channel: refused {refused(outside)}\n");
+	let ghost = run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling { child: victim.user, path: text("y"), grant: Grant::Served(99) }),
+	);
+	print("shelling with a ghost channel: refused {refused(ghost)}\n");
+	let selfish = run(&mut kernel, &root, Call::Layer(Layering { child: 0, channel: lane }));
+	print("layering yourself: refused {refused(selfish)}\n");
+	let sideways = run(
+		&mut kernel,
+		&mallory,
+		Call::Layer(Layering { child: victim.user, channel: foreign }),
+	);
+	print("layering a sibling: refused {refused(sideways)}\n");
+	let oldway = run(&mut kernel, &root, Call::Spawn());
+	print("spawning without a warrant: refused {refused(oldway)}\n");
+	run(&mut kernel, &root, Call::Make(Making { path: text("etc"), directory: true }));
+	let fd = did(
+		run(&mut kernel, &root, Call::Open(Opening { path: text("etc/motd"), make: true }))
+	);
+	run(&mut kernel, &root, Call::Write(Writing { fd: fd, data: text("secret") }));
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling { child: victim.user, path: text("etc"), grant: Grant::Hidden() }),
+	);
+	let veiled = run(
+		&mut kernel,
+		&victim,
+		Call::Open(Opening { path: text("etc/motd"), make: false }),
+	);
+	print("the hidden file looks missing: {missing(veiled)}\n");
+	let bypass = run(
+		&mut kernel,
+		&victim,
+		Call::Make(Making { path: text("etc/mine"), directory: false }),
+	);
+	print("making inside the hidden place: missing {missing(bypass)}\n");
+	let peeking = run(
+		&mut kernel,
+		&mallory,
+		Call::Open(Opening { path: text("etc/motd"), make: false }),
+	);
+	print("the unhidden sibling still reads it: {peeking is Did}\n");
+	run(&mut kernel, &root, Call::Make(Making { path: text("pub"), directory: true }));
+	let readme = did(
+		run(&mut kernel, &root, Call::Open(Opening { path: text("pub/readme"), make: true }))
+	);
+	run(&mut kernel, &root, Call::Write(Writing { fd: readme, data: text("shared words") }));
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text("doc"),
+			grant: Grant::Bound(text("pub")),
+		}),
+	);
+	let granted = did(
+		run(&mut kernel, &victim, Call::Open(Opening { path: text("doc/readme"), make: false }))
+	);
+	let found = run(&mut kernel, &victim, Call::Read(Reading { fd: granted, count: 99 }));
+	if found is Text {
+		let view = (found as Text).as_str();
+		print("through the bind the victim reads {view}\n");
+	}
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text("look"),
+			grant: Grant::Shown(text("pub")),
+		}),
+	);
+	let shown = did(
+		run(&mut kernel, &victim, Call::Open(Opening { path: text("look/readme"), make: false }))
+	);
+	let scribble = run(
+		&mut kernel,
+		&victim,
+		Call::Write(Writing { fd: shown, data: text("vandalism") }),
+	);
+	print("writing through a shown mount: read only {read_only(scribble)}\n");
+	let sneak = run(
+		&mut kernel,
+		&victim,
+		Call::Make(Making { path: text("look/mine"), directory: false }),
+	);
+	print("making through a shown mount: read only {read_only(sneak)}\n");
+	let still = run(&mut kernel, &victim, Call::Read(Reading { fd: shown, count: 6 }));
+	if still is Text {
+		let view = (still as Text).as_str();
+		print("reading it stays allowed: {view}\n");
+	}
+	run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: mallory.user,
+			path: text("keep"),
+			grant: Grant::Shown(text("pub")),
+		}),
+	);
+	let escalated = run(
+		&mut kernel,
+		&mallory,
+		Call::Shell(Shelling {
+			child: mini.user,
+			path: text("keep"),
+			grant: Grant::Bound(text("keep")),
+		}),
+	);
+	print("binding writably through a read-only view: did {escalated is Did}\n");
+	let laundered = did(
+		run(&mut kernel, &mini, Call::Open(Opening { path: text("keep/readme"), make: false }))
+	);
+	let still_guarded = run(
+		&mut kernel,
+		&mini,
+		Call::Write(Writing { fd: laundered, data: text("vandalism") }),
+	);
+	print("and writing through it: read only {read_only(still_guarded)}\n");
+	let first = did(
+		run(&mut kernel, &root, Call::Open(Opening { path: text("pub/readme"), make: false }))
+	);
+	run(&mut kernel, &root, Call::Close(first));
+	let second = did(
+		run(&mut kernel, &root, Call::Open(Opening { path: text("pub/readme"), make: false }))
+	);
+	let stale = run(&mut kernel, &root, Call::Read(Reading { fd: first, count: 1 }));
+	let differ = first != second;
+	print("a stale descriptor after reuse: bad {bad_fd(stale)} and the numbers differ {differ}\n");
+}

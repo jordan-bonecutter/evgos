@@ -1,0 +1,9 @@
+use std::kernel::landing::Landing;
+use std::kernel::route::Route;
+
+type Resolution = pattern {
+	Untouched,
+	Veiled,
+	Routed(Route),
+	Landed(Landing),
+};

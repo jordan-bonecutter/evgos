@@ -1,0 +1,826 @@
+use std::box::Box;
+use std::kernel::body::Body;
+use std::kernel::call::Call;
+use std::kernel::dispatch::Dispatch;
+use std::kernel::entry::Entry;
+use std::kernel::envelope::Envelope;
+use std::kernel::fault::Fault;
+use std::kernel::grant::Grant;
+use std::kernel::hold::Hold;
+use std::kernel::landing::Landing;
+use std::kernel::lane::Lane;
+use std::kernel::making::Making;
+use std::kernel::mount::Mount;
+use std::kernel::node::Node;
+use std::kernel::open_file::OpenFile;
+use std::kernel::opening::Opening;
+use std::kernel::owed::Owed;
+use std::kernel::posting::Posting;
+use std::kernel::queue::Queue;
+use std::kernel::remote::Remote;
+use std::kernel::reply::Reply;
+use std::kernel::resolution::Resolution;
+use std::kernel::route::Route;
+use std::kernel::seeking::Seeking;
+use std::kernel::growing::Growing;
+use std::kernel::reading::Reading;
+use std::kernel::warrant::Warrant;
+use std::kernel::writing::Writing;
+use std::kernel::shelling::Shelling;
+use std::kernel::layering::Layering;
+use std::kernel::target::Target;
+use std::kernel::user::User;
+use std::mem::replace;
+use std::option::Option;
+use std::string::String;
+use std::vec::copies;
+
+const LANE_LIMIT: usize = 4096;
+const MOUNT_LIMIT: usize = 64;
+const FILE_LIMIT: usize = 1024;
+const SLOT_MASK: usize = 4294967295;
+
+type Kernel = struct {
+	users: Vec<User>;
+	bodies: Vec<Body>;
+	rooms: Vec<Vec<Entry>>;
+	lanes: Vec<Lane>;
+	owed: Vec<Owed>;
+	free: Vec<usize>;
+};
+
+impl Kernel {
+	fn new() -> Kernel {
+		let kernel = Kernel {
+			users: Vec<User>::new(),
+			bodies: Vec<Body>::new(),
+			rooms: Vec<Vec<Entry>>::new(),
+			lanes: Vec<Lane>::new(),
+			owed: Vec<Owed>::new(),
+			free: Vec<usize>::new(),
+		};
+		kernel.rooms.push(Vec<Entry>::new());
+		kernel.users.push(User {
+			parent: 0,
+			alive: true,
+			badge: 0,
+			layer: Option<usize>::None(),
+			mounts: Vec<Mount>::new(),
+			files: Vec<Hold>::new(),
+		});
+		kernel
+	}
+
+	fn minted() -> owned(array(u8, 1)) {
+		Box<array(u8, 1)>::new([0; 1]).leak()
+	}
+
+	method& sitting(warrant: &const Warrant) -> bool {
+		if warrant.user >= self.users.len {
+			return false;
+		}
+		let badge = self.users.try_index(warrant.user).unwrap().badge;
+		badge != 0 && badge == address(&*warrant.mark).into_u64()
+	}
+
+	mut method& first_warrant() -> Option<Warrant> {
+		if self.users.try_index(0).unwrap().badge != 0 {
+			return Option<Warrant>::None();
+		}
+		let mark = Kernel::minted();
+		self.users.try_index(0).unwrap().badge = address(&*mark).into_u64();
+		Option<Warrant>::Some(Warrant { user: 0, mark: mark })
+	}
+
+	mut method& warranted_spawn(warrant: &const Warrant) -> Option<Warrant> {
+		if !self.sitting(warrant) {
+			return Option<Warrant>::None();
+		}
+		let mark = Kernel::minted();
+		self.users.push(User {
+			parent: warrant.user,
+			alive: true,
+			badge: address(&*mark).into_u64(),
+			layer: Option<usize>::None(),
+			mounts: Vec<Mount>::new(),
+			files: Vec<Hold>::new(),
+		});
+		Option<Warrant>::Some(Warrant { user: self.users.len - 1, mark: mark })
+	}
+
+	method& descends(owner: usize, ancestor: usize) -> bool {
+		let who = owner;
+		let depth: usize = 0;
+		while depth < 64 {
+			if who == ancestor {
+				return true;
+			}
+			if who >= self.users.len {
+				return false;
+			}
+			let parent = self.users.try_index(who).unwrap().parent;
+			if parent == who {
+				return false;
+			}
+			who = parent;
+			depth += 1;
+		}
+		false
+	}
+
+	mut method& native(user: usize, call: Call) -> Reply {
+		match call {
+			Open(opening) => self.opened(user, 0, opening.path, opening.make, true),
+			Close(fd) => self.closed(user, fd),
+			Seek(seeking) => self.sought(user, seeking.fd, seeking.to),
+			Size(fd) => self.sized(user, fd),
+			Grow(growing) => self.grown(user, growing.fd, growing.len),
+			Read(reading) => self.readed(user, reading.fd, reading.count),
+			Write(writing) => self.written(user, writing.fd, writing.data),
+			Make(making) => self.made(0, making.path, making.directory),
+			Spawn => Reply::Not(Fault::Refused()),
+			Shell(shelling) => self.shelled(user, shelling),
+			Layer(layering) => self.layered(user, layering),
+		}
+	}
+
+	mut method& shelled(user: usize, order: Shelling) -> Reply {
+		if order.child >= self.users.len {
+			return Reply::Not(Fault::BadUser());
+		}
+		if self.users.try_index(order.child).unwrap().parent != user {
+			return Reply::Not(Fault::Refused());
+		}
+		if self.users.try_index(order.child).unwrap().mounts.len >= MOUNT_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
+		let to = Target::Hidden();
+		match order.grant {
+			Served(lane) => {
+				if lane >= self.lanes.len {
+					return Reply::Not(Fault::Refused());
+				}
+				if !self.descends(self.lanes.try_index(lane).unwrap().owner, user) {
+					return Reply::Not(Fault::Refused());
+				}
+				to = Target::Served(lane);
+			}
+			Bound(path) => {
+				let found = self.room_of(user, path.as_str());
+				if found is None {
+					return Reply::Not(Fault::Refused());
+				}
+				let landing = found.unwrap();
+				to = Target::Direct(landing.room);
+				if !landing.writable {
+					to = Target::Shown(landing.room);
+				}
+			}
+			Shown(path) => {
+				let found = self.room_of(user, path.as_str());
+				if found is None {
+					return Reply::Not(Fault::Refused());
+				}
+				to = Target::Shown(found.unwrap().room);
+			}
+			Hidden => {
+				to = Target::Hidden();
+			}
+		}
+		let child = self.users.try_index(order.child).unwrap();
+		child.mounts.push(Mount { at: order.path, to: to });
+		Reply::Did(0)
+	}
+
+	method& room_of(user: usize, path: str) -> Option<Landing> {
+		let start: usize = 0;
+		let inside = String::new();
+		let writable = true;
+		match self.resolve(user, path) {
+			Untouched => inside.push_str(path),
+			Veiled => {
+				return Option<Landing>::None();
+			}
+			Routed(route) => {
+				return Option<Landing>::None();
+			}
+			Landed(landing) => {
+				start = landing.room;
+				inside.push_str(landing.rest.as_str());
+				writable = landing.writable;
+			}
+		}
+		let node = self.walk(start, inside.as_str());
+		if node is None || !(node.unwrap() is Dir) {
+			return Option<Landing>::None();
+		}
+		Option<Landing>::Some(Landing {
+			room: node.unwrap() as Dir,
+			rest: String::new(),
+			writable: writable,
+		})
+	}
+
+	mut method& layered(user: usize, order: Layering) -> Reply {
+		if order.child >= self.users.len {
+			return Reply::Not(Fault::BadUser());
+		}
+		if order.child == user {
+			return Reply::Not(Fault::Refused());
+		}
+		if order.channel >= self.lanes.len {
+			return Reply::Not(Fault::Refused());
+		}
+		if !self.descends(self.lanes.try_index(order.channel).unwrap().owner, user) {
+			return Reply::Not(Fault::Refused());
+		}
+		let child = self.users.try_index(order.child).unwrap();
+		if child.parent != user {
+			return Reply::Not(Fault::Refused());
+		}
+		child.layer = Option<usize>::Some(order.channel);
+		Reply::Did(0)
+	}
+
+	mut method& opened(
+		user: usize,
+		room: usize,
+		path: String,
+		make: bool,
+		writable: bool,
+	) -> Reply {
+		let found = self.walk(room, path.as_str());
+		let node = Node::File(0);
+		if found is Some {
+			node = found.unwrap();
+		} else {
+			if !make {
+				return Reply::Not(Fault::Missing());
+			}
+			if !writable {
+				return Reply::Not(Fault::ReadOnly());
+			}
+			let created = self.created(room, path.as_str(), false);
+			if created is None {
+				return Reply::Not(Fault::Missing());
+			}
+			node = created.unwrap();
+		}
+		if node is Dir {
+			return Reply::Not(Fault::NotAFile());
+		}
+		let who = self.users.try_index(user).unwrap();
+		let slot: usize = 0;
+		let open = Option<OpenFile>::Some(OpenFile { node: node, at: 0, writable: writable });
+		while slot < who.files.len {
+			if who.files.try_index(slot).unwrap().held.is_none() {
+				let gen = who.files.try_index(slot).unwrap().gen;
+				*who.files.try_index(slot).unwrap() = Hold { gen: gen, held: open };
+				return Reply::Did((gen << 32) | slot);
+			}
+			slot += 1;
+		}
+		if who.files.len >= FILE_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
+		who.files.push(Hold { gen: 0, held: open });
+		Reply::Did(who.files.len - 1)
+	}
+
+	method& handle(user: usize, fd: usize) -> Option<OpenFile> {
+		let who = self.users.try_index(user).unwrap();
+		let held = who.files.try_index(fd & SLOT_MASK);
+		if held is None {
+			return Option<OpenFile>::None();
+		}
+		if held.unwrap().gen != fd >> 32 {
+			return Option<OpenFile>::None();
+		}
+		held.unwrap().held
+	}
+
+	mut method& closed(user: usize, fd: usize) -> Reply {
+		if self.handle(user, fd) is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let who = self.users.try_index(user).unwrap();
+		*who.files.try_index(fd & SLOT_MASK).unwrap() = Hold {
+			gen: (fd >> 32) + 1,
+			held: Option<OpenFile>::None(),
+		};
+		Reply::Did(0)
+	}
+
+	mut method& sought(user: usize, fd: usize, to: usize) -> Reply {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let moved = open.unwrap();
+		moved.at = to;
+		self.rested(user, fd, moved);
+		Reply::Did(to)
+	}
+
+	mut method& rested(user: usize, fd: usize, moved: OpenFile) {
+		let who = self.users.try_index(user).unwrap();
+		*who.files.try_index(fd & SLOT_MASK).unwrap() = Hold {
+			gen: fd >> 32,
+			held: Option<OpenFile>::Some(moved),
+		};
+	}
+
+	method& sized(user: usize, fd: usize) -> Reply {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let node = open.unwrap().node;
+		if !(node is File) {
+			return Reply::Not(Fault::NotAFile());
+		}
+		let body = self.bodies.try_index(node as File).unwrap();
+		Reply::Did(body.bytes.len)
+	}
+
+	mut method& grown(user: usize, fd: usize, len: usize) -> Reply {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let moved = open.unwrap();
+		if !(moved.node is File) {
+			return Reply::Not(Fault::NotAFile());
+		}
+		if !moved.writable {
+			return Reply::Not(Fault::ReadOnly());
+		}
+		let body = self.bodies.try_index(moved.node as File).unwrap();
+		if body.bytes.len < len {
+			body.bytes.reserve(len - body.bytes.len);
+			copies(u8)(&mut body.bytes, 0, len);
+		} else {
+			body.bytes.truncate(len);
+		}
+		Reply::Did(len)
+	}
+
+	mut method& readed(user: usize, fd: usize, count: usize) -> Reply {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let moved = open.unwrap();
+		if !(moved.node is File) {
+			return Reply::Not(Fault::NotAFile());
+		}
+		let body = self.bodies.try_index(moved.node as File).unwrap();
+		let text = String::new();
+		let got: usize = 0;
+		while got < count && moved.at + got < body.bytes.len {
+			text.push(*body.bytes.try_index(moved.at + got).unwrap());
+			got += 1;
+		}
+		moved.at += got;
+		self.rested(user, fd, moved);
+		Reply::Text(text)
+	}
+
+	mut method& written(user: usize, fd: usize, data: String) -> Reply {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Reply::Not(Fault::BadDescriptor());
+		}
+		let moved = open.unwrap();
+		if !(moved.node is File) {
+			return Reply::Not(Fault::NotAFile());
+		}
+		if !moved.writable {
+			return Reply::Not(Fault::ReadOnly());
+		}
+		let body = self.bodies.try_index(moved.node as File).unwrap();
+		let text = data.as_str();
+		if body.bytes.len < moved.at {
+			body.bytes.reserve(moved.at - body.bytes.len);
+			copies(u8)(&mut body.bytes, 0, moved.at);
+		}
+		for i in 0..text.len {
+			let at = moved.at + i;
+			if at < body.bytes.len {
+				*body.bytes.try_index(at).unwrap() = text.data[i];
+			} else {
+				body.bytes.push(text.data[i]);
+			}
+		}
+		moved.at += text.len;
+		self.rested(user, fd, moved);
+		Reply::Did(text.len)
+	}
+
+	mut method& made(room: usize, path: String, directory: bool) -> Reply {
+		let made = self.created(room, path.as_str(), directory);
+		if made is None {
+			return Reply::Not(Fault::Missing());
+		}
+		Reply::Did(0)
+	}
+
+	method& looked(room: usize, name: str) -> Option<Node> {
+		let entries = self.rooms.try_index(room).unwrap();
+		for i in 0..entries.len {
+			let entry = entries.try_index(i).unwrap();
+			if entry.name.as_str().eq(name) {
+				return Option<Node>::Some(entry.node);
+			}
+		}
+		Option<Node>::None()
+	}
+
+	method& walk(room: usize, path: str) -> Option<Node> {
+		let here = Node::Dir(room);
+		let from: usize = 0;
+		let at: usize = 0;
+		while at <= path.len {
+			let breaks = at == path.len;
+			if !breaks && at < path.len {
+				breaks = path.data[at] == 47;
+			}
+			if breaks {
+				if at > from && at <= path.len {
+					if !(here is Dir) {
+						return Option<Node>::None();
+					}
+					let name = str {
+						data: &path.data[from..at] as &const array_head(u8),
+						len: at - from,
+					};
+					let found = self.looked(here as Dir, name);
+					if found is None {
+						return Option<Node>::None();
+					}
+					here = found.unwrap();
+				}
+				from = at + 1;
+			}
+			at += 1;
+		}
+		Option<Node>::Some(here)
+	}
+
+	mut method& created(room: usize, path: str, directory: bool) -> Option<Node> {
+		let cut = path.len;
+		let cutting = true;
+		while cutting && cut > 0 {
+			if cut <= path.len && path.data[cut - 1] == 47 {
+				cutting = false;
+			} else {
+				cut -= 1;
+			}
+		}
+		if cut > path.len {
+			return Option<Node>::None();
+		}
+		let parent = self.walk(
+			room,
+			str { data: &path.data[0..cut] as &const array_head(u8), len: cut },
+		);
+		if parent is None || !(parent.unwrap() is Dir) {
+			return Option<Node>::None();
+		}
+		let name = str {
+			data: &path.data[cut..path.len] as &const array_head(u8),
+			len: path.len - cut,
+		};
+		if name.len == 0 {
+			return Option<Node>::None();
+		}
+		let inside = parent.unwrap() as Dir;
+		if self.looked(inside, name) is Some {
+			return Option<Node>::None();
+		}
+		let node = Node::File(0);
+		if directory {
+			self.rooms.push(Vec<Entry>::new());
+			node = Node::Dir(self.rooms.len - 1);
+		} else {
+			self.bodies.push(Body { bytes: Vec<u8>::new() });
+			node = Node::File(self.bodies.len - 1);
+		}
+		let owned = String::new();
+		owned.push_str(name);
+		self.rooms.try_index(inside).unwrap().push(Entry { name: owned, node: node });
+		Option<Node>::Some(node)
+	}
+
+	mut method& make_lane(warrant: &const Warrant) -> Option<usize> {
+		if !self.sitting(warrant) {
+			return Option<usize>::None();
+		}
+		self.lanes.push(Lane { owner: warrant.user, queue: Queue::new() });
+		Option<usize>::Some(self.lanes.len - 1)
+	}
+
+	mut method& post(lane: usize, user: usize, call: Call) -> Option<usize> {
+		if lane >= self.lanes.len {
+			return Option<usize>::None();
+		}
+		if self.lanes.try_index(lane).unwrap().queue.depth() >= LANE_LIMIT {
+			return Option<usize>::None();
+		}
+		let owing = Owed { asker: user, lane: lane, reply: Option<Reply>::None() };
+		let seq: usize = 0;
+		let reused = self.free.pop();
+		if reused is Some {
+			seq = reused.unwrap();
+			*self.owed.try_index(seq).unwrap() = owing;
+		} else {
+			self.owed.push(owing);
+			seq = self.owed.len - 1;
+		}
+		self.lanes
+			.try_index(lane)
+			.unwrap().queue
+			.push(Envelope { user: user, seq: seq, call: call });
+		Option<usize>::Some(seq)
+	}
+
+	mut method& serve_pop(warrant: &const Warrant, lane: usize) -> Option<Envelope> {
+		if !self.sitting(warrant) {
+			return Option<Envelope>::None();
+		}
+		if lane >= self.lanes.len {
+			return Option<Envelope>::None();
+		}
+		if self.lanes.try_index(lane).unwrap().owner != warrant.user {
+			return Option<Envelope>::None();
+		}
+		self.lanes.try_index(lane).unwrap().queue.pop()
+	}
+
+	mut method& serve_answer(warrant: &const Warrant, seq: usize, reply: Reply) {
+		if !self.sitting(warrant) {
+			return;
+		}
+		if seq >= self.owed.len {
+			return;
+		}
+		let asker = self.owed.try_index(seq).unwrap().asker;
+		let lane = self.owed.try_index(seq).unwrap().lane;
+		if lane >= self.lanes.len {
+			return;
+		}
+		if self.lanes.try_index(lane).unwrap().owner != warrant.user {
+			return;
+		}
+		if self.owed.try_index(seq).unwrap().reply is Some {
+			return;
+		}
+		*self.owed.try_index(seq).unwrap() = Owed {
+			asker: asker,
+			lane: lane,
+			reply: Option<Reply>::Some(reply),
+		};
+	}
+
+	mut method& answered(warrant: &const Warrant, seq: usize) -> Option<Reply> {
+		if !self.sitting(warrant) {
+			return Option<Reply>::None();
+		}
+		if seq >= self.owed.len {
+			return Option<Reply>::None();
+		}
+		if self.owed.try_index(seq).unwrap().asker != warrant.user {
+			return Option<Reply>::None();
+		}
+		let lane = self.owed.try_index(seq).unwrap().lane;
+		let old = replace(Owed)(
+			self.owed.try_index(seq).unwrap(),
+			Owed { asker: warrant.user, lane: lane, reply: Option<Reply>::None() },
+		);
+		if old.reply is Some {
+			self.free.push(seq);
+		}
+		old.reply
+	}
+
+	method& matched(at: str, path: str) -> bool {
+		if at.len == 0 {
+			return true;
+		}
+		if at.len > path.len {
+			return false;
+		}
+		for c in 0..at.len {
+			if at.data[c] != path.data[c] {
+				return false;
+			}
+		}
+		at.len == path.len || path.data[at.len] == 47
+	}
+
+	method& resolve(user: usize, path: str) -> Resolution {
+		let who = user;
+		let depth: usize = 0;
+		while depth < 64 {
+			if who >= self.users.len {
+				return Resolution::Untouched();
+			}
+			let found = false;
+			let best: usize = 0;
+			let best_len: usize = 0;
+			let one = self.users.try_index(who).unwrap();
+			for m in 0..one.mounts.len {
+				let mount = one.mounts.try_index(m).unwrap();
+				let at = mount.at.as_str();
+				if self.matched(at, path) && (!found || at.len >= best_len) {
+					found = true;
+					best = m;
+					best_len = at.len;
+				}
+			}
+			if found {
+				let skip = best_len;
+				if best_len > 0 && skip < path.len {
+					skip += 1;
+				}
+				let rest = String::new();
+				let c = skip;
+				while c < path.len {
+					rest.push(path.data[c]);
+					c += 1;
+				}
+				let to = self.users.try_index(who).unwrap().mounts.try_index(best).unwrap().to;
+				match to {
+					Served(lane) => {
+						return Resolution::Routed(Route { lane: lane, rest: rest });
+					}
+					Direct(room) => {
+						return Resolution::Landed(Landing {
+							room: room,
+							rest: rest,
+							writable: true,
+						});
+					}
+					Shown(room) => {
+						return Resolution::Landed(Landing {
+							room: room,
+							rest: rest,
+							writable: false,
+						});
+					}
+					Hidden => {
+						return Resolution::Veiled();
+					}
+				}
+			}
+			if self.users.try_index(who).unwrap().parent == who {
+				depth = 64;
+			} else {
+				who = self.users.try_index(who).unwrap().parent;
+				depth += 1;
+			}
+		}
+		Resolution::Untouched()
+	}
+
+	mut method& dispatch(warrant: &const Warrant, call: Call) -> Dispatch {
+		if !self.sitting(warrant) {
+			return Dispatch::Done(Reply::Not(Fault::BadUser()));
+		}
+		self.routed(warrant.user, call)
+	}
+
+	mut method& routed(user: usize, call: Call) -> Dispatch {
+		if user >= self.users.len {
+			return Dispatch::Done(Reply::Not(Fault::BadUser()));
+		}
+		let layered = self.users.try_index(user).unwrap().layer;
+		if layered is Some {
+			let lane = layered.unwrap();
+			let seq = self.post(lane, user, call);
+			if seq is None {
+				return Dispatch::Done(Reply::Not(Fault::Refused()));
+			}
+			return Dispatch::Posted(Posting { seq: seq.unwrap(), adopt: Option<usize>::None() });
+		}
+		match call {
+			Open(opening) => self.dispatch_open(user, opening),
+			Make(making) => self.dispatch_make(user, making),
+			Close(fd) => self.dispatch_fd(user, fd, Call::Close(fd), true),
+			Seek(seeking) => self.dispatch_fd(user, seeking.fd, Call::Seek(seeking), false),
+			Size(fd) => self.dispatch_fd(user, fd, Call::Size(fd), false),
+			Grow(growing) => self.dispatch_fd(user, growing.fd, Call::Grow(growing), false),
+			Read(reading) => self.dispatch_fd(user, reading.fd, Call::Read(reading), false),
+			Write(writing) => self.dispatch_fd(user, writing.fd, Call::Write(writing), false),
+			Spawn => Dispatch::Done(Reply::Not(Fault::Refused())),
+			Shell(shelling) => Dispatch::Done(self.shelled(user, shelling)),
+			Layer(layering) => Dispatch::Done(self.layered(user, layering)),
+		}
+	}
+
+	mut method& dispatch_open(user: usize, opening: Opening) -> Dispatch {
+		match self.resolve(user, opening.path.as_str()) {
+			Untouched => Dispatch::Done(self.opened(user, 0, opening.path, opening.make, true)),
+			Veiled => Dispatch::Done(Reply::Not(Fault::Missing())),
+			Routed(route) => {
+				let seq = self.post(
+					route.lane,
+					user,
+					Call::Open(Opening { path: route.rest, make: opening.make }),
+				);
+				if seq is None {
+					return Dispatch::Done(Reply::Not(Fault::Refused()));
+				}
+				Dispatch::Posted(Posting {
+					seq: seq.unwrap(),
+					adopt: Option<usize>::Some(route.lane),
+				})
+			}
+			Landed(landing) => Dispatch::Done(
+				self.opened(user, landing.room, landing.rest, opening.make, landing.writable)
+			),
+		}
+	}
+
+	mut method& dispatch_make(user: usize, making: Making) -> Dispatch {
+		match self.resolve(user, making.path.as_str()) {
+			Untouched => Dispatch::Done(self.made(0, making.path, making.directory)),
+			Veiled => Dispatch::Done(Reply::Not(Fault::Missing())),
+			Routed(route) => {
+				let seq = self.post(
+					route.lane,
+					user,
+					Call::Make(Making { path: route.rest, directory: making.directory }),
+				);
+				if seq is None {
+					return Dispatch::Done(Reply::Not(Fault::Refused()));
+				}
+				Dispatch::Posted(Posting { seq: seq.unwrap(), adopt: Option<usize>::None() })
+			}
+			Landed(landing) => {
+				if !landing.writable {
+					return Dispatch::Done(Reply::Not(Fault::ReadOnly()));
+				}
+				Dispatch::Done(self.made(landing.room, landing.rest, making.directory))
+			}
+		}
+	}
+
+	mut method& dispatch_fd(user: usize, fd: usize, call: Call, closing: bool) -> Dispatch {
+		let open = self.handle(user, fd);
+		if open is None {
+			return Dispatch::Done(Reply::Not(Fault::BadDescriptor()));
+		}
+		let node = open.unwrap().node;
+		if !(node is Away) {
+			return Dispatch::Done(self.native(user, call));
+		}
+		let remote = node as Away;
+		if closing {
+			let who = self.users.try_index(user).unwrap();
+			*who.files.try_index(fd & SLOT_MASK).unwrap() = Hold {
+				gen: (fd >> 32) + 1,
+				held: Option<OpenFile>::None(),
+			};
+		}
+		let sent = self.refit(call, remote.fd);
+		let seq = self.post(remote.lane, user, sent);
+		if seq is None {
+			return Dispatch::Done(Reply::Not(Fault::Refused()));
+		}
+		Dispatch::Posted(Posting { seq: seq.unwrap(), adopt: Option<usize>::None() })
+	}
+
+	method& refit(call: Call, fd: usize) -> Call {
+		match call {
+			Close(old) => Call::Close(fd),
+			Seek(seeking) => Call::Seek(Seeking { fd: fd, to: seeking.to }),
+			Size(old) => Call::Size(fd),
+			Grow(growing) => Call::Grow(Growing { fd: fd, len: growing.len }),
+			Read(reading) => Call::Read(Reading { fd: fd, count: reading.count }),
+			Write(writing) => Call::Write(Writing { fd: fd, data: writing.data }),
+			Open(opening) => Call::Open(opening),
+			Make(making) => Call::Make(making),
+			Spawn => Call::Spawn(),
+			Shell(shelling) => Call::Shell(shelling),
+			Layer(layering) => Call::Layer(layering),
+		}
+	}
+
+	mut method& adopt(warrant: &const Warrant, lane: usize, remote_fd: usize) -> Reply {
+		if !self.sitting(warrant) {
+			return Reply::Not(Fault::BadUser());
+		}
+		let who = self.users.try_index(warrant.user).unwrap();
+		if who.files.len >= FILE_LIMIT {
+			return Reply::Not(Fault::Refused());
+		}
+		let open = Option<OpenFile>::Some(OpenFile {
+			node: Node::Away(Remote { lane: lane, fd: remote_fd }),
+			at: 0,
+			writable: true,
+		});
+		who.files.push(Hold { gen: 0, held: open });
+		Reply::Did(who.files.len - 1)
+	}
+}

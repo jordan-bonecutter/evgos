@@ -1,0 +1,61 @@
+use std::kernel::call::Call;
+use std::kernel::dispatch::Dispatch;
+use std::kernel::fault::Fault;
+use std::kernel::kernel::Kernel;
+use std::kernel::making::Making;
+use std::kernel::opening::Opening;
+use std::kernel::reading::Reading;
+use std::kernel::reply::Reply;
+use std::kernel::seeking::Seeking;
+use std::kernel::warrant::Warrant;
+use std::kernel::writing::Writing;
+use std::string::String;
+
+fn text(label: str) -> String {
+	let made = String::new();
+	made.push_str(label);
+	made
+}
+
+fn run(kernel: &mut Kernel, warrant: &const Warrant, call: Call) -> Reply {
+	match kernel.dispatch(warrant, call) {
+		Done(reply) => reply,
+		Posted(posting) => Reply::Not(Fault::Refused()),
+	}
+}
+
+fn fd_of(reply: Reply) -> usize {
+	match reply {
+		Did(n) => n,
+		Text(ignored) => 0,
+		Not(fault) => 0,
+	}
+}
+
+fn main() {
+	let kernel = Kernel::new();
+	let me = kernel.first_warrant().expect("the first warrant");
+	run(&mut kernel, &me, Call::Make(Making { path: text("etc"), directory: true }));
+	let fd = fd_of(
+		run(&mut kernel, &me, Call::Open(Opening { path: text("etc/motd"), make: true }))
+	);
+	run(&mut kernel, &me, Call::Write(Writing { fd: fd, data: text("files are shared memory") }));
+	run(&mut kernel, &me, Call::Seek(Seeking { fd: fd, to: 10 }));
+	let got = run(&mut kernel, &me, Call::Read(Reading { fd: fd, count: 6 }));
+	if got is Text {
+		let view = (got as Text).as_str();
+		print("read back {view}\n");
+	}
+	let size = run(&mut kernel, &me, Call::Size(fd));
+	print("the file holds {fd_of(size)} bytes\n");
+	let child = kernel.warranted_spawn(&me).expect("a child warrant");
+	print("spawned user {child.user}\n");
+	let their = fd_of(
+		run(&mut kernel, &child, Call::Open(Opening { path: text("etc/motd"), make: false }))
+	);
+	let theirs = run(&mut kernel, &child, Call::Read(Reading { fd: their, count: 5 }));
+	if theirs is Text {
+		let view = (theirs as Text).as_str();
+		print("the child reads {view}\n");
+	}
+}

@@ -1,0 +1,12 @@
+use std::kernel::hold::Hold;
+use std::kernel::mount::Mount;
+use std::option::Option;
+
+type User = struct {
+	parent: usize;
+	alive: bool;
+	badge: u64;
+	layer: Option<usize>;
+	mounts: Vec<Mount>;
+	files: Vec<Hold>;
+};

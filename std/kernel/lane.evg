@@ -1,0 +1,6 @@
+use std::kernel::queue::Queue;
+
+type Lane = struct {
+	owner: usize;
+	queue: Queue;
+};
