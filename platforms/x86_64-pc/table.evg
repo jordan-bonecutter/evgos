@@ -18,7 +18,7 @@ type Table = struct {
 	};
 };
 
-fn fresh_table() -> Table by {trustme} {
+fn fresh_table() -> Table {
 	let found = take_frame().expect("no frame for a table");
 	let empty: array(Option<Frame>, 512) = [Option<Frame>::None(); 512];
 	Table { entries: found.zeroed(), held: empty }

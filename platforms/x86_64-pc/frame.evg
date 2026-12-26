@@ -7,7 +7,9 @@ type Frame = struct {
 };
 
 impl Frame {
-	method zeroed() -> Page {
+	method zeroed() -> Page
+		ensures forall(i: Integer) where 0 <= i && i < 512 { result.memory[i] == 0 }
+	{
 		let words: array(u64, WORDS) = [0; WORDS];
 		*self.memory = words;
 		Page { memory: self.memory as owned(array(u64, WORDS)) }
