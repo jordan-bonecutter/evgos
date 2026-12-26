@@ -107,6 +107,7 @@ fn dos(shared: &volatile Mutex<Kernel>, lane: usize, me: &const Warrant) -> usiz
 				Spawn => serve_done(shared, me, seq, Reply::Not(Fault::Refused())),
 				Shell(shelling) => serve_done(shared, me, seq, Reply::Not(Fault::Refused())),
 				Layer(layering) => serve_done(shared, me, seq, Reply::Not(Fault::Refused())),
+				End(child) => serve_done(shared, me, seq, Reply::Not(Fault::Refused())),
 			}
 			handled += 1;
 		}

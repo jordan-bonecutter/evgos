@@ -60,6 +60,7 @@ fn vpn(shared: &volatile Mutex<Kernel>, warrant: &const Warrant, lane: usize) ->
 				Spawn => serve_done(shared, warrant, seq, Reply::Did(0)),
 				Shell(shelling) => serve_done(shared, warrant, seq, Reply::Did(0)),
 				Layer(layering) => serve_done(shared, warrant, seq, Reply::Did(0)),
+				End(child) => serve_done(shared, warrant, seq, Reply::Did(0)),
 			}
 			served += 1;
 		}

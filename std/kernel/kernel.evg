@@ -141,7 +141,37 @@ impl Kernel {
 			Spawn => Reply::Not(Fault::Refused()),
 			Shell(shelling) => self.shelled(user, shelling),
 			Layer(layering) => self.layered(user, layering),
+			End(child) => self.ended(user, child),
 		}
+	}
+
+	mut method& ended(user: usize, child: usize) -> Reply {
+		if child >= self.users.len {
+			return Reply::Not(Fault::BadUser());
+		}
+		if child == user {
+			return Reply::Not(Fault::Refused());
+		}
+		if self.users.try_index(child).unwrap().parent != user {
+			return Reply::Not(Fault::Refused());
+		}
+		let gone: usize = 0;
+		for u in 0..self.users.len {
+			if u != 0 && self.descends(u, child) {
+				self.snuffed(u);
+				gone += 1;
+			}
+		}
+		Reply::Did(gone)
+	}
+
+	mut method& snuffed(user: usize) {
+		let who = self.users.try_index(user).unwrap();
+		who.alive = false;
+		who.badge = 0;
+		who.layer = Option<usize>::None();
+		who.mounts.clear();
+		who.files.clear();
 	}
 
 	mut method& shelled(user: usize, order: Shelling) -> Reply {
@@ -158,6 +188,9 @@ impl Kernel {
 		match order.grant {
 			Served(lane) => {
 				if lane >= self.lanes.len {
+					return Reply::Not(Fault::Refused());
+				}
+				if !self.users.try_index(self.lanes.try_index(lane).unwrap().owner).unwrap().alive {
 					return Reply::Not(Fault::Refused());
 				}
 				if !self.descends(self.lanes.try_index(lane).unwrap().owner, user) {
@@ -513,6 +546,9 @@ impl Kernel {
 		if lane >= self.lanes.len {
 			return Option<usize>::None();
 		}
+		if !self.users.try_index(self.lanes.try_index(lane).unwrap().owner).unwrap().alive {
+			return Option<usize>::None();
+		}
 		if self.lanes.try_index(lane).unwrap().queue.depth() >= LANE_LIMIT {
 			return Option<usize>::None();
 		}
@@ -554,6 +590,15 @@ impl Kernel {
 			return;
 		}
 		let asker = self.owed.try_index(seq).unwrap().asker;
+		if !self.users.try_index(asker).unwrap().alive {
+			let left = self.owed.try_index(seq).unwrap().lane;
+			let old = replace(Owed)(
+				self.owed.try_index(seq).unwrap(),
+				Owed { asker: 0, lane: left, reply: Option<Reply>::None() },
+			);
+			self.free.push(seq);
+			return;
+		}
 		let lane = self.owed.try_index(seq).unwrap().lane;
 		if lane >= self.lanes.len {
 			return;
@@ -700,6 +745,7 @@ impl Kernel {
 			Spawn => Dispatch::Done(Reply::Not(Fault::Refused())),
 			Shell(shelling) => Dispatch::Done(self.shelled(user, shelling)),
 			Layer(layering) => Dispatch::Done(self.layered(user, layering)),
+			End(child) => Dispatch::Done(self.ended(user, child)),
 		}
 	}
 
@@ -789,6 +835,7 @@ impl Kernel {
 			Spawn => Call::Spawn(),
 			Shell(shelling) => Call::Shell(shelling),
 			Layer(layering) => Call::Layer(layering),
+			End(child) => Call::End(child),
 		}
 	}
 

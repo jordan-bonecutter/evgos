@@ -19,4 +19,5 @@ type Call = pattern {
 	Spawn,
 	Shell(Shelling),
 	Layer(Layering),
+	End(usize),
 };

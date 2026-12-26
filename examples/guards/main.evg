@@ -265,4 +265,25 @@ fn main() {
 	let stale = run(&mut kernel, &root, Call::Read(Reading { fd: first, count: 1 }));
 	let differ = first != second;
 	print("a stale descriptor after reuse: bad {bad_fd(stale)} and the numbers differ {differ}\n");
+	let doomed = kernel.warranted_spawn(&root).expect("a doomed child");
+	let heir = kernel.warranted_spawn(&doomed).expect("an heir");
+	let dlane = kernel.make_lane(&doomed).expect("the doomed lane");
+	let wrong = run(&mut kernel, &mallory, Call::End(doomed.user));
+	print("ending a stranger's child: refused {refused(wrong)}\n");
+	let fallen = run(&mut kernel, &root, Call::End(doomed.user));
+	print("ending a subtree: did {fallen is Did}\n");
+	let silenced = run(&mut kernel, &doomed, Call::Size(0));
+	print("the dead warrant: bad user {bad_user(silenced)}\n");
+	let orphaned = run(&mut kernel, &heir, Call::Size(0));
+	print("the grandchild died with it: bad user {bad_user(orphaned)}\n");
+	let haunted = run(
+		&mut kernel,
+		&root,
+		Call::Shell(Shelling {
+			child: victim.user,
+			path: text("ghost"),
+			grant: Grant::Served(dlane),
+		}),
+	);
+	print("granting a dead lane: refused {refused(haunted)}\n");
 }

@@ -74,7 +74,11 @@ on Linux's KVM, so `verify.sh` boots it on every run.
 `std::kernel` is the core the operating system runs on: pure Evergreen, no
 trusted lines, tested with real threads on Linux before it ever touches
 metal. Files are shared memory with a length; eleven calls cover them —
-open, close, seek, size, grow, read, write, make, spawn, shell, layer.
+open, close, seek, size, grow, read, write, make, spawn, shell, layer,
+end. `End` is the kill switch: a parent ends a child and the whole subtree
+dies by badge revocation — every warrant under it refuses on its next call,
+its lanes stop taking posts, grants onto dead lanes refuse, and answers
+nobody can collect are recycled when they arrive.
 Identity is a `Warrant`: a move-only token holding an owned mark whose
 address the kernel recorded when it was minted. Calls take the warrant, not
 a user number, so identity cannot be copied, forged, or passed as an
