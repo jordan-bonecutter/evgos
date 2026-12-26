@@ -12,8 +12,10 @@ use platform::thread::thread_heap;
 use std::alloc::out_of_memory;
 use std::box::Box;
 use std::call_once::CallOnce;
+use std::iter::max_of;
 use std::mem::replace;
 use std::option::Option;
+use std::vec_iter::VecIter;
 
 type Rota = struct {
 	chores: Vec<Chore>;
@@ -34,21 +36,19 @@ impl Rota {
 	}
 
 	method& pick() -> usize {
-		let found = false;
-		let best: usize = 0;
-		let best_priority: usize = 0;
-		for i in 0..self.chores.len {
-			let one = self.chores.try_index(i).unwrap();
-			if one.standing is Ready && (!found || one.priority > best_priority) {
-				found = true;
-				best = i;
-				best_priority = one.priority;
+		let top = max_of(VecIter<Chore>, usize, fn(one: &Chore) -> usize {
+			if one.standing is Ready {
+				return one.priority;
 			}
-		}
-		if !found {
-			return Option<usize>::None().expect("every chore is asleep");
-		}
-		best
+			0
+		})(self.chores.iter());
+		let best = top.expect("every chore is asleep");
+		let at = self.chores
+			.iter()
+			.position(fn(one: &Chore) -> bool {
+				one.standing is Ready && one.priority == best
+			});
+		at.expect("every chore is asleep")
 	}
 
 	mut method& turn(next: usize) {

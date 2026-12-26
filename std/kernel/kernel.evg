@@ -270,15 +270,13 @@ impl Kernel {
 			return Reply::Not(Fault::NotAFile());
 		}
 		let who = self.users.try_index(user).unwrap();
-		let slot: usize = 0;
 		let open = Option<OpenFile>::Some(OpenFile { node: node, at: 0, writable: writable });
-		while slot < who.files.len {
-			if who.files.try_index(slot).unwrap().held.is_none() {
-				let gen = who.files.try_index(slot).unwrap().gen;
-				*who.files.try_index(slot).unwrap() = Hold { gen: gen, held: open };
-				return Reply::Did((gen << 32) | slot);
-			}
-			slot += 1;
+		let slot = who.files.iter().position(fn(hold: &Hold) -> bool { hold.held.is_none() });
+		if slot is Some {
+			let found = slot.unwrap();
+			let gen = who.files.try_index(found).unwrap().gen;
+			*who.files.try_index(found).unwrap() = Hold { gen: gen, held: open };
+			return Reply::Did((gen << 32) | found);
 		}
 		if who.files.len >= FILE_LIMIT {
 			return Reply::Not(Fault::Refused());
@@ -427,44 +425,35 @@ impl Kernel {
 
 	method& looked(room: usize, name: str) -> Option<Node> {
 		let entries = self.rooms.try_index(room).unwrap();
-		for i in 0..entries.len {
-			let entry = entries.try_index(i).unwrap();
-			if entry.name.as_str().eq(name) {
-				return Option<Node>::Some(entry.node);
-			}
+		let at = entries
+			.iter()
+			.position(fn(entry: &Entry) -> bool {
+				entry.name.as_str().eq(name)
+			});
+		if at is None {
+			return Option<Node>::None();
 		}
-		Option<Node>::None()
+		Option<Node>::Some(entries.try_index(at.unwrap()).unwrap().node)
 	}
 
 	method& walk(room: usize, path: str) -> Option<Node> {
-		let here = Node::Dir(room);
-		let from: usize = 0;
-		let at: usize = 0;
-		while at <= path.len {
-			let breaks = at == path.len;
-			if !breaks && at < path.len {
-				breaks = path.data[at] == 47;
-			}
-			if breaks {
-				if at > from && at <= path.len {
-					if !(here is Dir) {
-						return Option<Node>::None();
-					}
-					let name = str {
-						data: &path.data[from..at] as &const array_head(u8),
-						len: at - from,
-					};
-					let found = self.looked(here as Dir, name);
-					if found is None {
-						return Option<Node>::None();
-					}
-					here = found.unwrap();
+		path.split(47)
+			.fold(Option<Node>::Some(Node::Dir(room)), fn(
+				here: Option<Node>,
+				name: str,
+			) -> Option<Node> {
+				if name.len == 0 {
+					return here;
 				}
-				from = at + 1;
-			}
-			at += 1;
-		}
-		Option<Node>::Some(here)
+				if here is None {
+					return Option<Node>::None();
+				}
+				let node = here.unwrap();
+				if !(node is Dir) {
+					return Option<Node>::None();
+				}
+				self.looked(node as Dir, name)
+			})
 	}
 
 	mut method& created(room: usize, path: str, directory: bool) -> Option<Node> {
@@ -610,12 +599,8 @@ impl Kernel {
 		if at.len > path.len {
 			return false;
 		}
-		for c in 0..at.len {
-			if at.data[c] != path.data[c] {
-				return false;
-			}
-		}
-		at.len == path.len || path.data[at.len] == 47
+		let head = str { data: &path.data[0..at.len] as &const array_head(u8), len: at.len };
+		at.eq(head) && (at.len == path.len || path.data[at.len] == 47)
 	}
 
 	method& resolve(user: usize, path: str) -> Resolution {
