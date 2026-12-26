@@ -1,0 +1,30 @@
+use platform::interrupts::tick_every;
+use platform::interrupts::ticks;
+use platform::rota::Rota;
+use std::box::Box;
+
+fn main() {
+	tick_every(100);
+	let rota = Box<Rota>::new(Rota::fresh()).leak();
+	(*rota).preemptible();
+	let start = ticks();
+	let greedy = (*rota).go(5, fn(r: &mut Rota) -> usize {
+		print("the hog starts above everyone\n");
+		let end = ticks() + 100;
+		while ticks() < end {}
+		print("the hog exhausted its ration\n");
+		5
+	});
+	(*rota).rationed(greedy.tid, 1);
+	let steady = (*rota).go(3, fn(r: &mut Rota) -> usize {
+		let end = ticks() + 50;
+		while ticks() < end {}
+		print("the steady chore finished first on its fair share\n");
+		3
+	});
+	let first = (*rota).join(greedy);
+	let second = (*rota).join(steady);
+	(*rota).settled();
+	print("the rota returned {first} and {second}\n");
+	let gone = Box<Rota>::adopt(rota);
+}

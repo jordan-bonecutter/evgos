@@ -40,11 +40,13 @@ fn let_go() by {trustme} {
 }
 
 const LATCH_WORDS: usize = 1152921504606846976;
+const PERIOD: u64 = 10;
 
 type Rota = struct {
 	chores: Vec<Chore>;
 	current: usize;
 	warden: usize;
+	window: u64;
 	alarms: Vec<Alarm>;
 	latches: Vec<Latch>;
 };
@@ -55,6 +57,7 @@ impl Rota {
 			chores: Vec<Chore>::with_capacity(64),
 			current: 0,
 			warden: 0,
+			window: 0,
 			alarms: Vec<Alarm>::new(),
 			latches: Vec<Latch>::new(),
 		};
@@ -63,6 +66,8 @@ impl Rota {
 			heap: 0,
 			priority: 0,
 			boost: 0,
+			ration: 0,
+			spent: 0,
 			standing: Standing::Ready(),
 			word: 0,
 		});
@@ -71,12 +76,45 @@ impl Rota {
 
 	method& pick() -> usize {
 		let top = max_of(VecIter<Chore>, usize, fn(one: &Chore) -> usize {
+			if one.standing is Ready && (one.ration == 0 || one.spent < one.ration) {
+				let eff = one.priority;
+				if one.boost > eff {
+					eff = one.boost;
+				}
+				return eff + 1;
+			}
+			0
+		})(self.chores.iter());
+		let best = top.expect("every chore is asleep");
+		if best == 0 {
+			return self.pick_regardless();
+		}
+		let at = self.chores.iter().position(fn(one: &Chore) -> bool {
+			let eff = one.priority;
+			if one.boost > eff {
+				eff = one.boost;
+			}
+			one.standing is Ready && (one.ration == 0 || one.spent < one.ration) && eff + 1 == best
+		});
+		at.expect("every chore is asleep or throttled")
+	}
+
+	method& renote() {
+		if self.warden == 0 {
+			return;
+		}
+		noted(CURRENT_SLOT, address(&self.chores.try_index(self.current).unwrap().context));
+		noted(BAILIFF_SLOT, address(&self.chores.try_index(self.warden).unwrap().context));
+	}
+
+	method& pick_regardless() -> usize {
+		let top = max_of(VecIter<Chore>, usize, fn(one: &Chore) -> usize {
 			if one.standing is Ready {
 				let eff = one.priority;
 				if one.boost > eff {
 					eff = one.boost;
 				}
-				return eff;
+				return eff + 1;
 			}
 			0
 		})(self.chores.iter());
@@ -86,17 +124,9 @@ impl Rota {
 			if one.boost > eff {
 				eff = one.boost;
 			}
-			one.standing is Ready && eff == best
+			one.standing is Ready && eff + 1 == best
 		});
 		at.expect("every chore is asleep")
-	}
-
-	method& renote() {
-		if self.warden == 0 {
-			return;
-		}
-		noted(CURRENT_SLOT, address(&self.chores.try_index(self.current).unwrap().context));
-		noted(BAILIFF_SLOT, address(&self.chores.try_index(self.warden).unwrap().context));
 	}
 
 	mut method& turn(next: usize) {
@@ -168,10 +198,31 @@ impl Rota {
 	}
 
 	#[no_inline]
+	mut method& rationed(tid: usize, per: usize) {
+		self.chores.try_index(tid).unwrap().ration = per;
+		self.chores.try_index(tid).unwrap().spent = 0;
+	}
+
+	mut method& charged() {
+		let owes = self.chores.try_index(self.current).unwrap().ration;
+		if owes != 0 {
+			let used = self.chores.try_index(self.current).unwrap().spent;
+			self.chores.try_index(self.current).unwrap().spent = used + 1;
+		}
+		let now = ticks();
+		if now >= self.window + PERIOD {
+			self.window = now;
+			for i in 0..self.chores.len {
+				self.chores.try_index(i).unwrap().spent = 0;
+			}
+		}
+	}
+
 	mut method& bailiff_loop() -> never {
 		let mine = self.warden;
 		let forever = true;
 		while forever {
+			self.charged();
 			self.rouse();
 			let next = self.pick();
 			self.current = next;
@@ -244,6 +295,8 @@ impl Rota {
 			heap: heap,
 			priority: priority,
 			boost: 0,
+			ration: 0,
+			spent: 0,
 			standing: Standing::Ready(),
 			word: 0,
 		});
