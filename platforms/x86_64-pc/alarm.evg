@@ -1,0 +1,4 @@
+type Alarm = struct {
+	word: usize;
+	due: u64;
+};

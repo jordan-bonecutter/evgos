@@ -1,0 +1,27 @@
+use platform::interrupts::tick_every;
+use platform::interrupts::ticks;
+use platform::rota::Rota;
+use std::box::Box;
+
+fn main() {
+	tick_every(100);
+	let rota = Box<Rota>::new(Rota::fresh()).leak();
+	(*rota).preemptible();
+	let high = (*rota).go(7, fn(r: &mut Rota) -> usize {
+		r.snooze(9, 20);
+		print("the alarm rang over the spinner's head\n");
+		7
+	});
+	let spin = (*rota).go(2, fn(r: &mut Rota) -> usize {
+		print("the spinner starts\n");
+		let end = ticks() + 60;
+		while ticks() < end {}
+		print("the spinner finishes last\n");
+		2
+	});
+	let first = (*rota).join(high);
+	let second = (*rota).join(spin);
+	(*rota).settled();
+	print("the rota returned {first} and {second}\n");
+	let gone = Box<Rota>::adopt(rota);
+}

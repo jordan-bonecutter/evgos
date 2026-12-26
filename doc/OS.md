@@ -121,6 +121,10 @@ logic above every one of them is proven. By area:
 - **Threads**: six small primitives under a proven `both` — a fresh heap,
   the heap base, a frame copied to begin, a switch, a leave, a merge — and
   `compare_and_swap` with `atomic_store`, the same two words as on Linux.
+  The preemptive rota adds the tick gate's check-and-redirect, the
+  trampoline and unwind that save and restore every register, `sti` once,
+  and three one-line slot writers; the queue, priorities, alarms and the
+  bailiff's policy are proven code above them.
 - **The screen and the GPU**: `screen` and `pixel` behind the `Screen` fact
   with the `fits` lemma (one nonlinear step the prover will not carry),
   `gpu_in`/`gpu_out` and the translation-table pair bounded to the device's
@@ -158,13 +162,22 @@ reference manuals).
    started by their own startup messages, one heap per processor through FS
    as on Linux. `std::sync::Mutex` already works on plain memory; waiting
    becomes a pause instead of a futex.
-4. **A scheduler — the core exists.** `Rota` runs any number of chores over
-   the same six trusted leaves as `both`: fixed priorities with the highest
+4. **A scheduler — preemptive.** `Rota` runs any number of chores over the
+   same six trusted leaves as `both`: fixed priorities with the highest
    ready chore chosen at every scheduling point, `wait`/`wake` on a word,
-   and a `Receipt` that must be joined — forgetting a chore is a compile
-   error. What remains for realtime: the timer tick asking the running chore
-   to step aside (today switching happens at waits and yields), priority
-   inheritance on the one kernel lock, and per-user tick budgets.
+   `snooze` on the timer, and a `Receipt` that must be joined — forgetting
+   a chore is a compile error. The tick preempts for real: the timer gate
+   redirects the interrupted chore into a trampoline that saves every
+   register on its own stack and resumes the bailiff, a dedicated chore
+   that rings due alarms and picks the next chore in proven code, so a
+   chore that never yields still loses the processor within one tick.
+   Preempted and cooperative chores resume through one shape, and `Still`
+   holds a counter the gate honors — an unpreemptible region that cannot
+   be left closed, because dropping the guard is what reopens it and
+   forgetting it is a compile error. `examples/os` proves it: a spinner
+   that never yields is preempted by an alarm that wakes a higher chore.
+   What remains for realtime: priority inheritance on the one kernel lock
+   and per-user tick budgets.
 5. **Devices.** virtio over PCI, as QEMU offers them: block (a file system),
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs

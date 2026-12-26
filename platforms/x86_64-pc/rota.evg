@@ -1,3 +1,4 @@
+use platform::alarm::Alarm;
 use platform::chore::Chore;
 use platform::context::Context;
 use platform::receipt::Receipt;
@@ -8,6 +9,10 @@ use platform::thread::heap_base;
 use platform::thread::leave;
 use platform::thread::merge_shelves;
 use platform::thread::switch_to;
+use platform::interrupts::ticks;
+use platform::interrupts::welcome_interrupts;
+use platform::system::memory_in_wide;
+use platform::system::memory_out_wide;
 use platform::thread::thread_heap;
 use std::alloc::out_of_memory;
 use std::box::Box;
@@ -17,14 +22,37 @@ use std::mem::replace;
 use std::option::Option;
 use std::vec_iter::VecIter;
 
+const CURRENT_SLOT: usize = 0x4014A0;
+const HELD_SLOT: usize = 0x4014A8;
+const BAILIFF_SLOT: usize = 0x4014C0;
+
+fn noted(slot: usize, value: usize) by {trustme} {
+	memory_out_wide(slot, value.into_u64());
+}
+
+fn held_up() by {trustme} {
+	memory_out_wide(HELD_SLOT, memory_in_wide(HELD_SLOT) + 1);
+}
+
+fn let_go() by {trustme} {
+	memory_out_wide(HELD_SLOT, memory_in_wide(HELD_SLOT) - 1);
+}
+
 type Rota = struct {
 	chores: Vec<Chore>;
 	current: usize;
+	warden: usize;
+	alarms: Vec<Alarm>;
 };
 
 impl Rota {
 	fn fresh() -> Rota {
-		let rota = Rota { chores: Vec<Chore>::new(), current: 0 };
+		let rota = Rota {
+			chores: Vec<Chore>::new(),
+			current: 0,
+			warden: 0,
+			alarms: Vec<Alarm>::new(),
+		};
 		rota.chores.push(Chore {
 			context: Context { stack: 0, heap: heap_base() },
 			heap: 0,
@@ -51,14 +79,25 @@ impl Rota {
 		at.expect("every chore is asleep")
 	}
 
+	method& renote() {
+		if self.warden == 0 {
+			return;
+		}
+		noted(CURRENT_SLOT, address(&self.chores.try_index(self.current).unwrap().context));
+		noted(BAILIFF_SLOT, address(&self.chores.try_index(self.warden).unwrap().context));
+	}
+
 	mut method& turn(next: usize) {
 		if next == self.current {
 			return;
 		}
+		held_up();
 		let cur = self.current;
 		self.current = next;
+		self.renote();
 		let to = self.chores.try_index(next).unwrap().context;
 		switch_to(&mut self.chores.try_index(cur).unwrap().context, &to);
+		let_go();
 	}
 
 	mut method& step_aside() {
@@ -88,12 +127,68 @@ impl Rota {
 	}
 
 	mut method& finish_current() -> never {
+		held_up();
 		let cur = self.current;
 		self.chores.try_index(cur).unwrap().standing = Standing::Done();
 		let next = self.pick();
 		self.current = next;
+		self.renote();
 		let to = self.chores.try_index(next).unwrap().context;
 		leave(&to)
+	}
+
+	mut method& snooze(word: usize, after: u64) {
+		self.alarms.push(Alarm { word: word, due: ticks() + after });
+		self.wait(word);
+	}
+
+	mut method& rouse() {
+		let now = ticks();
+		let at: usize = 0;
+		while at < self.alarms.len {
+			if self.alarms.try_index(at).unwrap().due <= now {
+				let rung = self.alarms.remove(at);
+				self.wake(rung.word);
+			} else {
+				at += 1;
+			}
+		}
+	}
+
+	mut method& bailiff_loop() -> never {
+		let mine = self.warden;
+		let forever = true;
+		while forever {
+			self.rouse();
+			let next = self.pick();
+			self.current = next;
+			self.renote();
+			let to = self.chores.try_index(next).unwrap().context;
+			switch_to(&mut self.chores.try_index(mine).unwrap().context, &to);
+		}
+		let gone = self.chores.try_index(mine).unwrap().context;
+		leave(&gone)
+	}
+
+	mut method& preemptible() {
+		let heap = thread_heap();
+		if heap == 0 {
+			out_of_memory();
+		}
+		let tid = self.plot(heap, 0);
+		self.chores.try_index(tid).unwrap().standing = Standing::Warden();
+		if begin(&mut self.chores.try_index(tid).unwrap().context, heap) {
+			self.bailiff_loop();
+		}
+		self.warden = tid;
+		self.renote();
+		welcome_interrupts();
+	}
+
+	mut method& settled() {
+		self.warden = 0;
+		noted(BAILIFF_SLOT, 0);
+		noted(CURRENT_SLOT, 0);
 	}
 
 	#[no_inline]
@@ -120,8 +215,12 @@ impl Rota {
 			task: Option<A>::Some(task),
 			result: Option<R>::None(),
 		}).leak();
+		held_up();
 		let tid = self.plot(heap, priority);
+		self.renote();
+		let_go();
 		if begin(&mut self.chores.try_index(tid).unwrap().context, heap) {
+			let_go();
 			let mine = replace(Option<A>)(&mut (*parcel).task, Option<A>::None());
 			if mine is Some {
 				let job = mine.unwrap();

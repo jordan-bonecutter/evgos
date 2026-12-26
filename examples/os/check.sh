@@ -6,7 +6,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 out=$root/build/os
 mkdir -p "$out"
-for name in main overflow screen keys flip gpu_blit paging chores; do
+for name in main overflow screen keys flip gpu_blit paging chores preempt; do
 	"$compiler" "$here/$name.evg" --root "$root" --platform x86_64-pc ${CHECK:+--check} -o "$out/$name.img"
 done
 if command -v qemu-system-x86_64 > /dev/null; then
@@ -43,6 +43,7 @@ booted flip 1 "$here/flip.expected"
 booted gpu_blit 1 "$here/gpu_blit.expected"
 booted paging 1 "$here/paging.expected"
 booted chores 1 "$here/chores.expected"
+booted preempt 1 "$here/preempt.expected"
 echo "os ok: $by boots evergreen, main prints over serial, and a stack overflow stops at the guard page"
 if [ "$by" = qemu-system-x86_64 ]; then
 	rm -f "$out/serial" "$out/monitor"

@@ -27,6 +27,8 @@ fn ticks() -> u64 by {trustme} = register_op(counted);
 
 fn wait_for_interrupt() by {trustme} = register_op([0xFB, 0xF4]);
 
+fn welcome_interrupts() by {trustme} = register_op([0xFB]);
+
 fn measured_second() -> u64 by {trustme} {
 	memory_out(LOCAL_APIC + FIRST_COUNT, EVERYTHING);
 	port_out(TIMER_CONTROL, COUNT_ONCE);

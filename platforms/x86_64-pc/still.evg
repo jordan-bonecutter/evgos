@@ -1,0 +1,17 @@
+use platform::rota::held_up;
+use platform::rota::let_go;
+use std::box::Box;
+
+type Still = struct {
+	mark: owned(array(u8, 1));
+} impl {
+	fn hold() -> Self {
+		held_up();
+		Self { mark: Box<array(u8, 1)>::new([0; 1]).leak() }
+	}
+
+	method drop() {
+		let_go();
+		let gone = Box<array(u8, 1)>::adopt(self.mark);
+	}
+};
