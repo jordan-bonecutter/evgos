@@ -1,0 +1,6 @@
+A high starts and waits
+B low starts and wakes 1 sleeper
+B low yields
+A high resumes and ends
+B low ends
+the rota returned 41 and 2

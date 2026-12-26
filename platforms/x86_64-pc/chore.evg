@@ -1,0 +1,10 @@
+use platform::context::Context;
+use platform::standing::Standing;
+
+type Chore = struct {
+	context: Context;
+	heap: usize;
+	priority: usize;
+	standing: Standing;
+	word: usize;
+};

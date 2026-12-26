@@ -158,11 +158,13 @@ reference manuals).
    started by their own startup messages, one heap per processor through FS
    as on Linux. `std::sync::Mutex` already works on plain memory; waiting
    becomes a pause instead of a futex.
-4. **A scheduler.** The pair of `std::thread::both` exists and switching is
-   already one operation; what remains is taking turns before a task ends: a
-   run queue, a yield the locks and waits call, and the timer tick asking the
-   running thread to step aside. The timer interrupt still only records that
-   time passed; the scheduler, in Evergreen, decides who runs next.
+4. **A scheduler — the core exists.** `Rota` runs any number of chores over
+   the same six trusted leaves as `both`: fixed priorities with the highest
+   ready chore chosen at every scheduling point, `wait`/`wake` on a word,
+   and a `Receipt` that must be joined — forgetting a chore is a compile
+   error. What remains for realtime: the timer tick asking the running chore
+   to step aside (today switching happens at waits and yields), priority
+   inheritance on the one kernel lock, and per-user tick budgets.
 5. **Devices.** virtio over PCI, as QEMU offers them: block (a file system),
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs

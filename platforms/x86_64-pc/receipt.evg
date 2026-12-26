@@ -1,0 +1,6 @@
+use platform::started::Started;
+
+type Receipt<R, A> = struct {
+	tid: usize;
+	parcel: owned(Started<R, A>);
+};

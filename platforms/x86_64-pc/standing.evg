@@ -1,0 +1,6 @@
+type Standing = pattern {
+	Ready,
+	Asleep,
+	Done,
+	Reaped,
+};

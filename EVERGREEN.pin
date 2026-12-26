@@ -1,3 +1,4 @@
-# The Evergreen compiler commit this OS builds against.
-# bootstrap.sh builds it; EVERGREEN_ROOT may point at an existing checkout.
-commit=PENDING_OVERLAY_ROOTS_TIP
+# The Evergreen checkout this OS builds against.
+# sync-links.sh links its modules in; verify.sh uses its build/stage2.
+# Interim: symlink overlay. Swaps to repeated --root flags when overlay-roots lands.
+commit=0b9ef8030a09b8b050103e19b285d413d77e833b

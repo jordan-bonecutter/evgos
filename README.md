@@ -39,3 +39,18 @@ live beside the compiler and `std`. There,
 ```
 
 builds the compiler and boots the OS every way the machine allows.
+
+
+## Building
+
+evgos is its own repository; the Evergreen language is a pinned dependency.
+
+```
+export EVERGREEN_ROOT=/path/to/evergreen   # a checkout at EVERGREEN.pin's commit, with build/stage2
+./verify.sh                                # links the language's modules in, builds and boots every example
+```
+
+`sync-links.sh` overlays the language's module directories with symlinks
+(gitignored); when the compiler's repeated `--root` flag lands, the links go
+away and two flags replace them. The OS's own modules — `std/kernel`,
+`platforms/x86_64-pc`, the examples — always shadow the checkout.

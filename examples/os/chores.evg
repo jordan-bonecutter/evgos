@@ -1,0 +1,24 @@
+use platform::rota::Rota;
+use std::box::Box;
+
+fn main() {
+	let rota = Box<Rota>::new(Rota::fresh()).leak();
+	let high = (*rota).go(7, fn(r: &mut Rota) -> usize {
+		print("A high starts and waits\n");
+		r.wait(5);
+		print("A high resumes and ends\n");
+		41
+	});
+	let low = (*rota).go(2, fn(r: &mut Rota) -> usize {
+		let woken = r.wake(5);
+		print("B low starts and wakes {woken} sleeper\n");
+		print("B low yields\n");
+		r.step_aside();
+		print("B low ends\n");
+		2
+	});
+	let first = (*rota).join(high);
+	let second = (*rota).join(low);
+	print("the rota returned {first} and {second}\n");
+	let gone = Box<Rota>::adopt(rota);
+}

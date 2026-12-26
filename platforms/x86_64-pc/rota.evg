@@ -1,0 +1,146 @@
+use platform::chore::Chore;
+use platform::context::Context;
+use platform::receipt::Receipt;
+use platform::standing::Standing;
+use platform::started::Started;
+use platform::thread::begin;
+use platform::thread::heap_base;
+use platform::thread::leave;
+use platform::thread::merge_shelves;
+use platform::thread::switch_to;
+use platform::thread::thread_heap;
+use std::alloc::out_of_memory;
+use std::box::Box;
+use std::call_once::CallOnce;
+use std::mem::replace;
+use std::option::Option;
+
+type Rota = struct {
+	chores: Vec<Chore>;
+	current: usize;
+};
+
+impl Rota {
+	fn fresh() -> Rota {
+		let rota = Rota { chores: Vec<Chore>::new(), current: 0 };
+		rota.chores.push(Chore {
+			context: Context { stack: 0, heap: heap_base() },
+			heap: 0,
+			priority: 0,
+			standing: Standing::Ready(),
+			word: 0,
+		});
+		rota
+	}
+
+	method& pick() -> usize {
+		let found = false;
+		let best: usize = 0;
+		let best_priority: usize = 0;
+		for i in 0..self.chores.len {
+			let one = self.chores.try_index(i).unwrap();
+			if one.standing is Ready && (!found || one.priority > best_priority) {
+				found = true;
+				best = i;
+				best_priority = one.priority;
+			}
+		}
+		if !found {
+			return Option<usize>::None().expect("every chore is asleep");
+		}
+		best
+	}
+
+	mut method& turn(next: usize) {
+		if next == self.current {
+			return;
+		}
+		let cur = self.current;
+		self.current = next;
+		let to = self.chores.try_index(next).unwrap().context;
+		switch_to(&mut self.chores.try_index(cur).unwrap().context, &to);
+	}
+
+	mut method& step_aside() {
+		let next = self.pick();
+		self.turn(next);
+	}
+
+	mut method& wait(word: usize) {
+		let cur = self.current;
+		let mine = self.chores.try_index(cur).unwrap();
+		mine.standing = Standing::Asleep();
+		mine.word = word;
+		let next = self.pick();
+		self.turn(next);
+	}
+
+	mut method& wake(word: usize) -> usize {
+		let woken: usize = 0;
+		for i in 0..self.chores.len {
+			let one = self.chores.try_index(i).unwrap();
+			if one.standing is Asleep && one.word == word {
+				one.standing = Standing::Ready();
+				woken += 1;
+			}
+		}
+		woken
+	}
+
+	mut method& finish_current() -> never {
+		let cur = self.current;
+		self.chores.try_index(cur).unwrap().standing = Standing::Done();
+		let next = self.pick();
+		self.current = next;
+		let to = self.chores.try_index(next).unwrap().context;
+		leave(&to)
+	}
+
+	#[no_inline]
+	mut method& plot(heap: usize, priority: usize) -> usize {
+		self.chores.push(Chore {
+			context: Context { stack: 0, heap: heap },
+			heap: heap,
+			priority: priority,
+			standing: Standing::Ready(),
+			word: 0,
+		});
+		self.chores.len - 1
+	}
+
+	mut method& go<R, A: CallOnce<&mut Rota, R>>(priority: usize, task: A) -> Receipt<R, A>
+		where !shares(A)
+	{
+		let heap = thread_heap();
+		if heap == 0 {
+			out_of_memory();
+		}
+		let parcel = Box<Started<R, A>>::new(Started<R, A> {
+			tid: 1,
+			task: Option<A>::Some(task),
+			result: Option<R>::None(),
+		}).leak();
+		let tid = self.plot(heap, priority);
+		if begin(&mut self.chores.try_index(tid).unwrap().context, heap) {
+			let mine = replace(Option<A>)(&mut (*parcel).task, Option<A>::None());
+			if mine is Some {
+				let job = mine.unwrap();
+				(*parcel).result = Option<R>::Some(job(&mut *self));
+			}
+			self.finish_current();
+		}
+		Receipt<R, A> { tid: tid, parcel: parcel }
+	}
+
+	mut method& join<R, A>(receipt: Receipt<R, A>) -> R {
+		while !(self.chores.try_index(receipt.tid).unwrap().standing is Done) {
+			self.step_aside();
+		}
+		let heap = self.chores.try_index(receipt.tid).unwrap().heap;
+		merge_shelves(heap);
+		self.chores.try_index(receipt.tid).unwrap().standing = Standing::Reaped();
+		let done = replace(Option<R>)(&mut (*receipt.parcel).result, Option<R>::None());
+		Box<Started<R, A>>::adopt(receipt.parcel);
+		done.expect("a chore ended without its result")
+	}
+}
